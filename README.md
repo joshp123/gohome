@@ -1,311 +1,197 @@
 # GoHome
 
-> Home automation for people who hate home automation software.
->
-> <sub>[skip to agent copypasta](#give-this-to-your-ai-agent)</sub>
+GoHome is a minimal, Nix-declarative kernel for home automation written in Go. It collects telemetry from home devices and services, writes it to a Prometheus-compatible time-series database (VictoriaMetrics), backs declarative Grafana dashboards, and exposes optional typed gRPC APIs and CLIs for inspecting and mutating state.
 
+It is designed for a single operator running NixOS. Configuration lives in Nix, secrets stay in files (such as [agenix](https://github.com/ryantm/agenix)), plugins compile into one binary via Go build tags, and there is no web control UI or runtime configuration editing.
 
-## The Magic
+## Architecture
 
-- **No UI, ever.** Clawdbot is your interface. Talk to your house in Telegram. Your AI agent figures out the rest.
+### Kernel (`gohome`)
 
-- **Plugins self-declare everything.** Each plugin ships an `AGENTS.md` and proto definitions. Your agent discovers capabilities at compile time, not through trial and error.
+The `gohome` daemon is a single Go binary compiled with only the plugins enabled in Nix. At startup it reads `/etc/gohome/config.pbtxt` (rendered by the NixOS module) and serves two interfaces:
 
-- **It's just a dumb API.** We expose gRPC endpoints and a CLI. Your SOTA agent (Claude, GPT, whatever) figures out how to use them. We don't try to be smart.
+- HTTP (default port `8080`): `/health`, `/metrics` (aggregate), `/metrics/core`, isolated per-plugin endpoints at `/metrics/<plugin_id>`, and optional plugin HTTP routes (such as Hikvision camera snapshots and Roborock map PNGs).
+- gRPC with reflection (default port `9000`): the core `gohome.registry.v1.Registry` service (`ListPlugins`, `DescribePlugin`, `WatchPlugins`) plus each enabled plugin's typed protobuf service.
 
-- **Plugins bootstrap themselves.** Metrics shape, OAuth flows - all declared by the plugin. Enable it in Nix, it just works.
+Every plugin implements the compile-time `core.Plugin` contract (`internal/core/plugin.go`), including an embedded `AGENTS.md` served through `Registry/DescribePlugin` and collection-based health reporting (`HEALTHY`, `DEGRADED`, `ERROR` with `last_success` timestamps).
 
-- **Fully declarative.** Once you have credentials wired up, you shouldn't have to care. `nixos-rebuild switch` to update. `nixos-rebuild --rollback` if something breaks. Your AI agent manages the rest.
+### Time-series database (VictoriaMetrics)
 
-## Why I built this
+When `services.gohome.monitoring.enable` is `true` (the default), the NixOS module runs VictoriaMetrics (`127.0.0.1:8428`, mounted at `/vm`, 100-year retention). VictoriaMetrics scrapes `/metrics/core` and each `/metrics/<plugin_id>` independently (at 15s, 30s, or 60s intervals depending on the source) so one slow or failing integration cannot drop another source's readings.
 
-I tried to set up Home Assistant. It broke me.
+`gohome backfill` imports historical readings directly into VictoriaMetrics for supported providers (`tado` and `growatt`).
 
-First it was YAML config. Fine, I can live with YAML. Then they banned YAML and made you click through a UI instead. Then they got into a fight with the NixOS community and told everyone maintaining declarative configs to fuck off. So now if you want to configure HA declaratively, you're on your own patching the whole thing.
+### Declarative dashboards (Grafana)
 
-You can't wire up secrets properly. You can't set admin credentials without running a dozen manual commands. The Prometheus integration spits out metrics with unhinged names unless you patch it. And the UI - the one they force you to use because "YAML is scary" - has graphs that look like they were designed in 2003 by someone who hates you.
+The NixOS module runs Grafana (`127.0.0.1:3000`, mounted at `/grafana/`, with `grafana-image-renderer`) behind nginx and Tailscale HTTPS, and provisions VictoriaMetrics as the default Prometheus datasource.
 
-I wanted to control my heating, not mass-assign my weekends to "wontfix".
+GoHome ships no dashboards of its own (see [docs/adr/2026-11-12-dashboards-are-not-part-of-gohome.md](docs/adr/2026-11-12-dashboards-are-not-part-of-gohome.md)). Because a dashboard describes one specific house, each deployment declares its own dashboards in NixOS through `services.grafana.provision.dashboards` against the published metrics and plugin HTTP routes.
 
-Instead they gave us three ways to configure everything (YAML, UI, automations), deprecated two of them, and made the third require a mass-market tablet bolted to a wall. In 2026 I can talk to an AI that controls my heating via Telegram, but Home Assistant still can't figure out how to load a config file.
+### Multi-node collection
 
-GoHome is what happens when you give up on fixing Home Assistant and just write something that works.
+One deployment can span multiple hosts. Secondary nodes (for example, a host on the home LAN for local-only devices, or a Mac running the Apple Home node) run with `services.gohome.monitoring.enable = false`. The hub scrapes them through `services.gohome.remotePlugins` using the same `instance`, `job`, and `source` labels, keeping metrics and dashboards consistent across hosts.
 
-## The Stack
+### OAuth token rotation
 
-1. **[Clawdbot](https://docs.clawd.bot/)** - AI agent gateway for Telegram/WhatsApp/etc. If you're not letting Claude control your house via chat in 2026, you're NGMI. This is how you talk to GoHome without touching a UI.
+Cloud integrations with rotating OAuth refresh tokens (`tado`, `daikin`, and `weheat`) share an OAuth manager (`internal/oauth`) that refreshes tokens in the background, stores them locally, and mirrors them to S3-compatible object storage so rebuilds preserve auth state. Local-only plugins and nodes do not require blob storage. `gohome oauth` runs initial sign-in flows.
 
-2. **A cheap VM** - I use [Hetzner](https://hetzner.com). It's cheaper than AWS, VMs are simple, no 47 services to configure. A €4/month box runs everything.
+## Plugins and nodes
 
-3. **S3-compatible blob storage** - For OAuth refresh tokens to survive restarts. Hetzner Object Storage, Backblaze B2, or AWS S3 all work.
+### Go plugins (`plugins/`)
 
-4. **[Tailscale](https://tailscale.com)** (recommended) - Zero-config VPN so your bot can reach your home server without exposing ports. Just works.
+| Plugin | Mode | Transport / auth | What it exposes |
+| --- | --- | --- | --- |
+| `tado` | Read + Write | Cloud OAuth | Heating zones, temperatures, humidity; `SetTemperature` |
+| `daikin` | Read + Write | Cloud OAuth | HVAC units, state, energy; `SetOnOff`, `SetOperationMode`, `SetTemperature` |
+| `roborock` | Read + Write | Local TCP (cloud bootstrap) | Vacuum status, rooms, cleaning history, map PNG; clean, dock, locate, fan/mop controls |
+| `p1_homewizard` | Read-only | Local HTTP | Dutch smart meter electricity power, import/export energy, tariffs, voltage sags/swells, and power-failure log |
+| `weheat` | Read-only | Cloud OAuth | Heat pump telemetry, logs, and energy totals |
+| `growatt` | Read-only | Cloud API token | Solar inverter plant status and generation telemetry |
+| `airgradient` | Read-only | Local HTTP | Air-quality sensor readings and device config |
+| `shelly` | Read-only | Local HTTP | Shelly 2PM Gen3 roller shutter positions and relay telemetry |
+| `sonos` | Read-only | Local UPnP | Speaker zones, groups, volume, and playback state |
+| `hikvision` | Read-only | Local ISAPI (Digest auth) | Camera status, live snapshots, recorded frames, event and alarm streams |
+| `casambi` | Read-only | Local gRPC bridge | Lights, scenes, switches, and switch presses |
+| `brother` | Read-only | Local HTTP CSV | Printer toner, drum, page counts, paper jams, and recent errors |
+| `unifi` | Read-only | Local HTTPS API key | UniFi site, subsystem health, device, and client telemetry |
 
-5. **[agenix](https://github.com/ryantm/agenix)** - Encrypted secrets wired into Nix. Your API keys, OAuth tokens, and plugin credentials live here, not in plaintext YAML like savages.
+### Standalone nodes (`nodes/`)
 
-6. **NixOS** (recommended) - I use [Determinate Nix](https://determinate.systems/posts/determinate-nix-installer) for the installer, and started from [dustinlyons/nixos-config](https://github.com/dustinlyons/nixos-config) templates. Give your coding agent the template repo and let it set you up.
+| Node | Mode | Platform | What it exposes |
+| --- | --- | --- | --- |
+| `applehome` | Read-only | macOS (Swift / Mac Catalyst) | Reads HomeKit accessories via Apple's HomeKit framework and serves the GoHome registry, gRPC service, and `/metrics/applehome` for hub scraping |
 
-### What we manage vs what you manage
+## Optional APIs and CLIs
 
-| Component | Who manages it | How |
-| --- | --- | --- |
-| VM provisioning | We do | OpenTofu in `infra/` - just run `tofu apply` |
-| NixOS config | We do | Flake modules, `nixos-rebuild switch` |
-| Grafana + VictoriaMetrics | We do | Bundled in the NixOS module |
-| S3 bucket creation | We do | OpenTofu handles it |
-| GoHome service | We do | systemd unit, auto-configured |
-| **Tailscale auth** | You do | One-time `tailscale up` on your server |
-| **Tailscale ACLs** | You do | If you want to restrict access |
-| **Your device credentials** | You do | Plugin bootstrap tokens via agenix |
+Most plugins are read-only telemetry collectors. Where you want to inspect live state or mutate devices that support writes, GoHome splits read and write tooling into two binaries.
 
-Basically: clone, configure secrets, `tofu apply && nixos-rebuild switch`, done. Tailscale is the only manual step.
+### `gohome-cli` (read-only)
 
-## The API (gRPC + Proto)
+`gohome-cli` queries one or more GoHome nodes (`--addrs host1:9000,host2:9000`, `GOHOME_GRPC_ADDRS`, or `GOHOME_GRPC_ADDR`) and formats output as plain text or `--json`. All device subcommands are read-only.
 
-Everything is gRPC with Protocol Buffers. Each plugin declares its own proto definitions in `plugins/<name>/proto/`.
-
-Why gRPC:
-- Type-safe API contracts (no guessing JSON shapes)
-- `grpcurl` for CLI access (like curl but for gRPC)
-- Easy service discovery via reflection
-- Agents can introspect available methods at runtime
-
-Example proto (Tado):
-```protobuf
-service TadoService {
-  rpc ListZones(ListZonesRequest) returns (ListZonesResponse);
-  rpc SetTemperature(SetTemperatureRequest) returns (SetTemperatureResponse);
-}
-
-message SetTemperatureRequest {
-  string zone_id = 1;
-  double temperature_celsius = 2;
-}
-```
-
-Your AI agent can discover what's available:
 ```bash
-grpcurl -plaintext localhost:9000 describe
+# Discover plugins, health, and embedded AGENTS.md across nodes
+gohome-cli plugins list
+gohome-cli plugins describe tado
+gohome-cli services
+gohome-cli methods gohome.plugins.p1_homewizard.v1.P1HomewizardService
+
+# Read live device state
+gohome-cli p1 status
+gohome-cli tado zones
+gohome-cli daikin list
+gohome-cli roborock status
+gohome-cli --json unifi status
 ```
 
-## What it actually does
+### `gohome-act` (optional, policy-gated writes)
 
-```
-Me: "set heating to 19"
-Bot: "DONE! Living room is now set to a BEAUTIFUL 19°C."
+`gohome-act` executes state-mutating RPCs (`tado`, `daikin`, and `roborock`). Before dialing any device, it evaluates a Nix-declared deny-by-default `ActuationPolicy` protobuf text file (`/etc/gohome/actuation-policy.pbtxt`, example in [docs/actuation-policy.example.pbtxt](docs/actuation-policy.example.pbtxt)):
 
-Me: "home status"
-Bot: 
-  🏠 HOME STATUS
-  Living Room   20.0°C  (set: 19°C)  🔥 ON
-  Bedroom       20.0°C               ⚪ OFF
-  Bathroom      20.0°C               ⚪ OFF
-```
+- Target allowlists (anything unlisted is denied)
+- Numeric bounds (such as minimum and maximum temperatures)
+- Rolling per-rule rate limits
+- Action tiers (`ACTION_TIER_BOUNDED_REVERSIBLE` and `ACTION_TIER_HIGH_IMPACT_APPROVAL_REQUIRED`), with `--away` escalation and optional approval leases via `agent-keyring`
+- `--dry-run` evaluation and an append-only JSONL audit log of every allowed and denied attempt
 
-That's it. I talk to my Telegram bot, it controls my heating. No app, no cloud dependency, no 47-step YAML ritual.
+```bash
+# Check policy without contacting a device
+gohome-act --policy ./docs/actuation-policy.example.pbtxt policy check tado set_temperature living_room 21
+gohome-act --dry-run tado set living_room 21
 
-## Give this to your AI agent
-
-Copy this entire block and paste it to Claude, Cursor, or whatever agent you use:
-
-```text
-I want to set up GoHome on my NixOS server for home automation.
-
-Repository: github:joshp123/gohome
-
-What GoHome is:
-- A Nix-native home automation server (Go, not Python)
-- Control via gRPC API + CLI
-- Metrics in VictoriaMetrics, dashboards in Grafana
-- Currently supports Tado, Roborock, Growatt, Daikin, P1 Homewizard, AirGradient, Weheat, Shelly shutters, Sonos (more plugins coming)
-
-What I need you to do:
-1. Add the gohome flake input to my NixOS config
-2. Enable services.gohome with my plugin config
-3. Set up secrets via agenix (OAuth blob storage + plugin bootstrap tokens)
-4. Deploy with nixos-rebuild switch
-5. Verify: Grafana loads, /metrics returns plugin data (Tado/Roborock/etc)
-
-My setup:
-- [FILL IN: your NixOS host details]
-- [FILL IN: which plugins you want - tado, daikin, etc]
-- [FILL IN: your S3-compatible blob storage for OAuth state]
-
-Reference the README and nix/module.nix in the repo for config options.
+# Execute a policy-gated write
+gohome-act --reason "warm living room" tado set living_room 21
+gohome-act daikin temp study heating 21
+gohome-act roborock clean kitchen
 ```
 
-## Why we're better than Home Assistant
+## NixOS configuration
 
-| Aspect | Home Assistant | GoHome |
-| --- | --- | --- |
-| Language | Python (slow, async spaghetti) | Go (fast, boring) |
-| Config | YAML (runtime, mutable, cursed) | Nix (declarative, immutable) |
-| Storage | SQLite (wrong tool) | VictoriaMetrics (right tool) |
-| UI | Lovelace (maintain it yourself) | Grafana (already good) |
-| Control | HA app, web UI | Telegram bot, CLI, grpcurl |
-| Plugins | HACS, pip, Docker, prayers | Nix flakes |
-| Secrets | YAML plaintext (lol) | agenix / sops |
-| Rollback | Hope you have a backup | `nixos-rebuild --rollback` |
-| Updates | Pray nothing breaks | Nix pins everything |
-| RAM | 1-2GB typical | ~256MB |
-| Deploy | Docker, HAOS, Supervised, tears | `nixos-rebuild switch` |
+This repository contains the GoHome product and NixOS module only; host configurations, secrets, and Grafana dashboards live in each deployment's own NixOS repository.
 
-## How it works
-
-1. Single Go binary exposes gRPC + HTTP (metrics/health)
-2. Plugins compiled in at build time (no runtime loading)
-3. Each plugin brings: proto definitions, Prometheus metrics
-4. OAuth tokens persisted locally + mirrored to S3 for disaster recovery
-5. Config is pure Nix - no YAML, no env vars, no runtime mutations
-
-## Minimal setup
+Setting an attribute under `services.gohome.plugins.<name>` configures that plugin and adds its Go build tag (`gohome_plugin_<name>`) to the compiled binary.
 
 ```nix
-# flake.nix
 {
   inputs.gohome.url = "github:joshp123/gohome";
 
-  outputs = { self, nixpkgs, gohome }: {
+  outputs = { nixpkgs, gohome, ... }: {
     nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
       modules = [
         gohome.nixosModules.default
-        {
+        ({ config, ... }: {
           services.gohome = {
             enable = true;
-            oauth = {
-              blobEndpoint = "https://s3.eu-central-1.amazonaws.com";
-              blobBucket = "my-gohome-oauth";
-              blobAccessKeyFile = config.age.secrets.gohome-blob-access.path;
-              blobSecretKeyFile = config.age.secrets.gohome-blob-secret.path;
+            tailscale.authKeyFile = config.age.secrets.tailscale-auth.path;
+
+            plugins = {
+              p1_homewizard.baseUrl = "http://192.0.2.48";
+              airgradient.baseUrl = "http://192.0.2.43";
             };
-            plugins.tado = {
-              enable = true;
-              bootstrapFile = config.age.secrets.tado-token.path;
-            };
-            plugins.roborock = {
-              enable = true;
-              bootstrapFile = config.age.secrets.roborock-bootstrap.path;
-              cloudFallback = false;
+
+            # Optional: scrape plugins running on another GoHome or Apple Home node
+            remotePlugins = {
+              shelly = "192.0.2.5:8080";
+              applehome = "192.0.2.6:8080";
             };
           };
-        }
+
+          # Provision your own declarative Grafana dashboards here
+          services.grafana.provision.dashboards.settings.providers = [
+            {
+              name = "house";
+              options.path = ./dashboards;
+            }
+          ];
+        })
       ];
     };
   };
 }
 ```
 
-## Required secrets (agenix)
-
-| Secret | Purpose |
-| --- | --- |
-| `gohome-blob-access` | S3 access key for OAuth state |
-| `gohome-blob-secret` | S3 secret key for OAuth state |
-| `tado-token` | Initial Tado OAuth refresh token |
-| `roborock-bootstrap` | Roborock bootstrap JSON (email login + local keys) |
-
-## Plugin philosophy
-
-- **Plugins own everything**: proto, metrics, AGENTS.md
-- **Code-first**: behavior in Go, Nix only wires config/secrets
-- **No runtime mutability**: state is mutable, config is not
-- **Observability built-in**: metrics are part of the contract; dashboards are each deployment's own, in Grafana
-
-## Creating a plugin (WIP)
-
-This is still being refined, but the workflow is basically: let your coding agent steal from Home Assistant.
-
-### Give this to your agent
-
-```text
-I want to create a GoHome plugin for [DEVICE/SERVICE NAME].
-
-Repos to clone:
-- github:joshp123/gohome (this repo - reference existing plugins in plugins/)
-- github:home-assistant/core (steal their integration logic from homeassistant/components/[name]/)
-
-What I need you to do:
-1. Find the Home Assistant integration for [DEVICE/SERVICE]
-2. Understand how it authenticates (OAuth, API key, local polling, etc)
-3. Create a new plugin in plugins/[name]/ following the existing pattern:
-   - Proto definitions for the gRPC API
-   - OAuth wiring if needed (use the oauth provider in pkg/oauth)
-   - Prometheus metrics (what state should we expose?)
-   - AGENTS.md explaining how an AI agent should use this plugin
-4. Wire it into the Nix module (nix/module.nix)
-5. Test it works: metrics show up, gRPC calls succeed
-
-Reference plugins/tado/ for the structure. The AGENTS.md is important - it tells 
-Clawdbot (or any AI agent) how to talk to your plugin.
-```
-
-### What a plugin contains
-
-```
-plugins/yourdevice/
-├── proto/              # gRPC service definitions
-├── client.go           # Device/API client logic (steal from HA)
-├── plugin.go           # Plugin registration, metrics
-└── AGENTS.md           # How an AI agent should use this plugin
-```
-
-I've had good results with Codex + GPT-5.2 (high reasoning) for this. It can read the HA Python code and translate to Go surprisingly well.
-
-## CLI examples
-
-```bash
-# List zones
-grpcurl -plaintext localhost:9000 gohome.plugins.tado.v1.TadoService/ListZones
-
-# Set temperature
-grpcurl -plaintext -d '{"zone_id":"1","temperature_celsius":21}' \
-  localhost:9000 gohome.plugins.tado.v1.TadoService/SetTemperature
-
-# Check metrics
-curl -s localhost:8080/metrics | grep gohome_tado
-```
+When enabling `tado`, `daikin`, or `weheat`, also configure `services.gohome.oauth` (`blobEndpoint`, `blobBucket`, `blobAccessKeyFile`, and `blobSecretKeyFile`). See [nix/module.nix](nix/module.nix) for all module and plugin options.
 
 ## Development
 
+Enter the development shell with Nix or devenv:
+
 ```bash
 nix develop
-# or: devenv shell
-
-# Generate protobufs
-./tools/generate.sh
-
-# Run server (enable desired plugins via build tags)
-go run -tags gohome_plugin_tado,gohome_plugin_roborock ./cmd/gohome
-
-# List plugins
-go run ./cmd/gohome-cli plugins list
-
-# Friendly CLI (agent-friendly)
-go run ./cmd/gohome-cli roborock status
-go run ./cmd/gohome-cli roborock clean kitchen
-go run ./cmd/gohome-cli roborock mop kitchen
-go run ./cmd/gohome-cli roborock vacuum kitchen
-go run ./cmd/gohome-cli tado zones
-go run ./cmd/gohome-cli tado set living-room 20
+# or
+devenv shell
 ```
 
-## Status
+Generate protobuf code, run tests, and run lint checks (`buf` and `golangci-lint`):
 
-Pre-alpha. Built the MVP in 2 days over NYE (yes, including the party and phone calls). Currently running my own heating.
+```bash
+bash tools/generate.sh
+go test ./...
+go vet ./...
+./scripts/check-lint
+```
 
-## Docs
+Run the server locally with selected plugins compiled in:
 
-- [PHILOSOPHY.md](PHILOSOPHY.md) - why Nix, why Go, why not HA
-- [docs/rfc/INDEX.md](docs/rfc/INDEX.md) - technical decisions
+```bash
+go run -tags gohome_plugin_p1_homewizard,gohome_plugin_airgradient \
+  ./cmd/gohome -config /path/to/config.pbtxt
+```
 
-## Thanks
+To add a plugin: define its protobuf contract under `proto/plugins/<name>.proto`, implement `core.Plugin`, Prometheus collectors, and `AGENTS.md` under `plugins/<name>/`, register its build tag in `internal/plugins/<name>.go`, and wire its typed config into `proto/config/v1/config.proto` and `nix/module.nix`.
 
-This project stands on the shoulders of people who figured out agent-first development before it was cool:
+## Documentation
 
-- **Steve Yegge** ([@Steve_Yegge](https://x.com/Steve_Yegge)) - [Zero-Framework Cognition](https://steve-yegge.medium.com/zero-framework-cognition-a-way-to-build-resilient-ai-applications-56b090ed3e69) changed how I think about AI interfaces. Stop building frameworks, start exposing dumb APIs.
-- **Peter Steinberger** ([@steipete](https://twitter.com/steipete)) - [Clawdbot](https://docs.clawd.bot/) is the agent gateway that makes this all work. Also read [Shipping at Inference Speed](https://steipete.me/posts/2025/shipping-at-inference-speed).
-- **Mario Zechner** ([@badlogicgames](https://x.com/badlogicgames)) - [Pi](https://shittycodingagent.ai) is the "shitty coding agent" that powers Clawdbot. Turns out shitty is pretty good.
-- The Home Assistant integration authors whose protocol research, API discovery, and integration logic we have reimplemented in GoHome plugins.
+- [docs/adr/2026-11-12-dashboards-are-not-part-of-gohome.md](docs/adr/2026-11-12-dashboards-are-not-part-of-gohome.md): why dashboards live in each deployment's NixOS config
+- [docs/source-health.md](docs/source-health.md): collection-based plugin health and alerting
+- [docs/actuation-policy.example.pbtxt](docs/actuation-policy.example.pbtxt): example deny-by-default write policy for `gohome-act`
+- [docs/ops/oauth.md](docs/ops/oauth.md): OAuth token rotation and CLI sign-in
+- [nodes/applehome/README.md](nodes/applehome/README.md): macOS Apple Home node build, signing, and deployment
+- [PHILOSOPHY.md](PHILOSOPHY.md) and [docs/rfc/INDEX.md](docs/rfc/INDEX.md): original design notes and RFCs
+
+## Acknowledgements
+
+Many GoHome plugins build on protocol research and API documentation published by the Home Assistant integration authors.
 
 ## License
 
