@@ -12,7 +12,7 @@ buildGoModule {
       lib.cleanSourceFilter path type
       && !(lib.hasPrefix "/vendor" rel);
   };
-  vendorHash = "sha256-Xc0sowbOqsWhkUsxRQeC4mNqOPNeROsBl1GdupVehGA=";
+  vendorHash = "sha256-ZQi0nzzp/sUnqUGlTWjCOlMfjTfWWP4N1VOQhwViXYo=";
   nativeBuildInputs = [
     protobuf
     protoc-gen-go

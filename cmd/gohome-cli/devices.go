@@ -11,6 +11,7 @@ import (
 	casambiv1 "github.com/joshp123/gohome/proto/gen/plugins/casambi/v1"
 	daikinv1 "github.com/joshp123/gohome/proto/gen/plugins/daikin/v1"
 	growattv1 "github.com/joshp123/gohome/proto/gen/plugins/growatt/v1"
+	lgtvv1 "github.com/joshp123/gohome/proto/gen/plugins/lgtv/v1"
 	p1v1 "github.com/joshp123/gohome/proto/gen/plugins/p1_homewizard/v1"
 	shellyv1 "github.com/joshp123/gohome/proto/gen/plugins/shelly/v1"
 	sonosv1 "github.com/joshp123/gohome/proto/gen/plugins/sonos/v1"
@@ -482,6 +483,71 @@ func unifiCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, a
 		{Key: "wired_clients", Value: strconv.FormatUint(s.GetWiredClients(), 10)},
 		{Key: "wireless_clients", Value: strconv.FormatUint(s.GetWirelessClients(), 10)},
 		{Key: "devices", Value: strconv.Itoa(len(s.Devices))},
+	}
+	_ = out.WriteKeyValues(pairs)
+	return render.ExitOK
+}
+
+func lgtvCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
+	client := lgtvv1.NewLgtvServiceClient(conn)
+	resp, err := client.GetTelevisionStatus(ctx, &lgtvv1.GetTelevisionStatusRequest{})
+	if err != nil {
+		out.WriteError("lgtv status", err, render.ExitRuntimeError)
+		return render.ExitRuntimeError
+	}
+	if out.Format == render.FormatJSON {
+		_ = out.WriteProto(resp)
+		return render.ExitOK
+	}
+	s := resp.GetStatus()
+	pairs := []render.KeyValue{
+		{Key: "device", Value: s.GetDeviceName()},
+		{Key: "reachable", Value: strconv.FormatBool(s.GetReachable())},
+		{Key: "power_state", Value: s.GetPowerStateRaw()},
+	}
+	if s.GetModelName() != "" {
+		pairs = append(pairs, render.KeyValue{Key: "model", Value: s.GetModelName()})
+	}
+	if s.GetFirmwareVersion() != "" {
+		pairs = append(pairs, render.KeyValue{Key: "firmware", Value: s.GetFirmwareVersion()})
+	}
+	if s.GetForegroundAppId() != "" {
+		pairs = append(pairs, render.KeyValue{Key: "foreground_app", Value: s.GetForegroundAppId()})
+	}
+	if v := s.GetVideo(); v != nil {
+		pairs = append(pairs, render.KeyValue{Key: "signal_locked", Value: strconv.FormatBool(v.GetConnected())})
+		if v.GetConnected() {
+			pairs = append(pairs, render.KeyValue{
+				Key:   "video",
+				Value: fmt.Sprintf("%dx%d@%.0fHz %s", v.GetWidth(), v.GetHeight(), v.GetFrameRateHz(), v.GetHdrType()),
+			})
+			pairs = append(pairs, render.KeyValue{Key: "game_mode", Value: strconv.FormatBool(v.GetGameMode())})
+		}
+	}
+	if p := s.GetPicture(); p != nil && p.GetPictureMode() != "" {
+		pairs = append(pairs, render.KeyValue{Key: "picture_mode", Value: p.GetPictureMode()})
+	}
+	if o := s.GetOled(); o != nil {
+		if o.TotalUsageHours != nil {
+			pairs = append(pairs, render.KeyValue{Key: "oled_hours", Value: strconv.FormatUint(o.GetTotalUsageHours(), 10)})
+		}
+		if o.PanelTemperatureCelsius != nil {
+			pairs = append(pairs, render.KeyValue{Key: "panel_temp_c", Value: fmt.Sprintf("%.2f C", o.GetPanelTemperatureCelsius())})
+		}
+		if o.ShortRefreshCount != nil {
+			pairs = append(pairs, render.KeyValue{Key: "pixel_refresh_short", Value: strconv.FormatUint(o.GetShortRefreshCount(), 10)})
+		}
+		if o.LongRefreshCount != nil {
+			pairs = append(pairs, render.KeyValue{Key: "pixel_refresh_long", Value: strconv.FormatUint(o.GetLongRefreshCount(), 10)})
+		}
+	}
+	if a := s.GetAudio(); a != nil {
+		if a.Volume != nil {
+			pairs = append(pairs, render.KeyValue{Key: "volume", Value: strconv.FormatUint(uint64(a.GetVolume()), 10)})
+		}
+		if a.GetSoundOutput() != "" {
+			pairs = append(pairs, render.KeyValue{Key: "sound_output", Value: a.GetSoundOutput()})
+		}
 	}
 	_ = out.WriteKeyValues(pairs)
 	return render.ExitOK

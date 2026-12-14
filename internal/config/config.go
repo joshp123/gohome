@@ -139,6 +139,12 @@ func Validate(cfg *configv1.Config) error {
 	if cfg.Unifi != nil && cfg.Unifi.ApiKeyFile == "" {
 		return fmt.Errorf("unifi.api_key_file is required")
 	}
+	if cfg.Lgtv != nil && cfg.Lgtv.Host == "" {
+		return fmt.Errorf("lgtv.host is required")
+	}
+	if cfg.Lgtv != nil && cfg.Lgtv.SshKeyFile == "" {
+		return fmt.Errorf("lgtv.ssh_key_file is required")
+	}
 	// weheat uses hardcoded public client credentials; no bootstrap file needed.
 
 	return nil
@@ -188,6 +194,9 @@ func EnabledPlugins(cfg *configv1.Config) map[string]bool {
 	}
 	if cfg.Unifi != nil {
 		enabled["unifi"] = true
+	}
+	if cfg.Lgtv != nil {
+		enabled["lgtv"] = true
 	}
 	return enabled
 }

@@ -1,0 +1,126 @@
+syntax = "proto3";
+
+package gohome.plugins.lgtv.v1;
+
+option go_package = "github.com/joshp123/gohome/proto/gen/plugins/lgtv/v1;lgtvv1";
+
+import "google/protobuf/timestamp.proto";
+
+// LgtvConfig configures read-only telemetry polling of a rooted LG webOS TV
+// over local SSH using luna-send.
+message LgtvConfig {
+  // TV hostname or LAN IP address, e.g. "192.0.2.80".
+  string host = 1;
+  // SSH port (defaults to 22).
+  uint32 port = 2;
+  // SSH username (defaults to "root").
+  string user = 3;
+  // Path to a read-only SSH private key file accepted by the TV.
+  string ssh_key_file = 4;
+  // Optional pinned SSH host public key in authorized_keys format.
+  // When empty, host key verification is skipped for LAN polling.
+  string host_key = 5;
+  // Optional human-friendly device name used in metrics and RPC output.
+  string name = 6;
+}
+
+enum TelevisionPowerState {
+  TELEVISION_POWER_STATE_UNSPECIFIED = 0;
+  TELEVISION_POWER_STATE_OFF = 1;
+  TELEVISION_POWER_STATE_ACTIVE = 2;
+  TELEVISION_POWER_STATE_SCREEN_OFF = 3;
+  TELEVISION_POWER_STATE_ACTIVE_STANDBY = 4;
+  TELEVISION_POWER_STATE_SUSPEND = 5;
+}
+
+message VideoOutputSignal {
+  bool connected = 1;
+  string sink = 2;
+  string app_id = 3;
+  string source = 4;
+  string content_type = 5;
+  uint32 width = 6;
+  uint32 height = 7;
+  double frame_rate_hz = 8;
+  string scan_type = 9;
+  bool muted = 10;
+  string hdr_type = 11;
+  bool game_mode = 12;
+  bool allm_enabled = 13;
+  bool freesync_enabled = 14;
+  bool hfr_enabled = 15;
+  bool dsc_enabled = 16;
+  string pixel_encoding = 17;
+  string colorimetry = 18;
+  string avi_content_type = 19;
+}
+
+message PictureSettings {
+  string picture_mode = 1;
+  string dynamic_range = 2;
+  string input = 3;
+  optional int32 backlight = 4;
+  optional int32 contrast = 5;
+  optional int32 brightness = 6;
+  optional int32 sharpness = 7;
+  optional int32 color_temperature = 8;
+  string color_gamut = 9;
+  string energy_saving = 10;
+  string hdr_dynamic_tone_mapping = 11;
+}
+
+message OledPanelHealth {
+  optional uint64 total_usage_hours = 1;
+  optional double panel_temperature_celsius = 2;
+  optional uint64 short_refresh_count = 3;
+  optional uint64 short_refresh_last_hours = 4;
+  optional uint64 short_refresh_interval_hours = 5;
+  optional uint64 long_refresh_count = 6;
+  optional uint64 long_refresh_last_hours = 7;
+  optional uint64 long_refresh_interval_hours = 8;
+}
+
+message AudioOutputStatus {
+  optional uint32 volume = 1;
+  optional uint32 max_volume = 2;
+  optional bool muted = 3;
+  string sound_output = 4;
+}
+
+message ExternalInputPort {
+  string id = 1;
+  string label = 2;
+  uint32 port = 3;
+  string app_id = 4;
+  bool connected = 5;
+  bool signal_present = 6;
+  bool active = 7;
+}
+
+message TelevisionStatus {
+  string device_name = 1;
+  string host = 2;
+  bool reachable = 3;
+  TelevisionPowerState power_state = 4;
+  string power_state_raw = 5;
+  string model_name = 6;
+  string firmware_version = 7;
+  string sdk_version = 8;
+  string foreground_app_id = 9;
+  VideoOutputSignal video = 10;
+  PictureSettings picture = 11;
+  OledPanelHealth oled = 12;
+  AudioOutputStatus audio = 13;
+  repeated ExternalInputPort inputs = 14;
+  google.protobuf.Timestamp observed_at = 15;
+}
+
+message GetTelevisionStatusRequest {}
+
+message GetTelevisionStatusResponse {
+  TelevisionStatus status = 1;
+}
+
+service LgtvService {
+  rpc GetTelevisionStatus(GetTelevisionStatusRequest) returns (GetTelevisionStatusResponse);
+}

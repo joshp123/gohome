@@ -17,6 +17,7 @@ import "proto/plugins/sonos.proto";
 import "proto/plugins/casambi.proto";
 import "proto/plugins/brother.proto";
 import "proto/plugins/unifi.proto";
+import "proto/plugins/lgtv.proto";
 
 message CoreConfig {
   string grpc_addr = 1;
@@ -55,4 +56,5 @@ message Config {
   gohome.plugins.casambi.v1.CasambiConfig casambi = 21;
   gohome.plugins.brother.v1.BrotherConfig brother = 22;
   gohome.plugins.unifi.v1.UniFiConfig unifi = 23;
+  gohome.plugins.lgtv.v1.LgtvConfig lgtv = 24;
 }

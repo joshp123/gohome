@@ -133,6 +133,10 @@ parsed:
 		return withPluginConn(ctx, out, addrs, "unifi", func(conn *grpc.ClientConn) int {
 			return unifiCmd(ctx, conn, out, args[1:])
 		})
+	case "lgtv":
+		return withPluginConn(ctx, out, addrs, "lgtv", func(conn *grpc.ClientConn) int {
+			return lgtvCmd(ctx, conn, out, args[1:])
+		})
 	default:
 		out.WriteError("gohome-cli", fmt.Errorf("unknown command %q", args[0]), render.ExitUsageError)
 		writeRootUsage(out)
@@ -524,6 +528,7 @@ func writeRootUsage(out render.Renderer) {
 				"hikvision <camera|snapshot|events|alarms|watch-alarms|frame>",
 				"brother <status>",
 				"unifi <status>",
+				"lgtv <status>",
 			},
 		},
 		{

@@ -20,7 +20,7 @@ let
   # and slow cloud-throttled sources at 60s to avoid pointless disk churn and local RPC bursts.
   scrapeIntervalFor = source:
     if elem source [ "growatt" "daikin" "brother" ] then "60s"
-    else if elem source [ "roborock" "tado" "airgradient" "sonos" "hikvision" "applehome" "unifi" ] then "30s"
+    else if elem source [ "roborock" "tado" "airgradient" "sonos" "hikvision" "applehome" "unifi" "lgtv" ] then "30s"
     else "15s";
 
   # Drop high-cardinality per-characteristic read timestamps from Apple Home (530+ unused series);

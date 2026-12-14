@@ -161,6 +161,18 @@ ${lib.concatMapStringsSep "\n" (cover: ''
       site: ${textprotoString cfg.plugins.unifi.site}
       insecure_skip_verify: ${if cfg.plugins.unifi.insecureSkipVerify then "true" else "false"}
     }
+  '') + optionalString (cfg.plugins.lgtv != null) (''
+    lgtv {
+      host: ${textprotoString cfg.plugins.lgtv.host}
+      port: ${toString cfg.plugins.lgtv.port}
+      user: ${textprotoString cfg.plugins.lgtv.user}
+      ssh_key_file: ${textprotoString cfg.plugins.lgtv.sshKeyFile}
+  '' + optionalString (cfg.plugins.lgtv.hostKey != null) ''
+      host_key: ${textprotoString cfg.plugins.lgtv.hostKey}
+  '' + optionalString (cfg.plugins.lgtv.name != null) ''
+      name: ${textprotoString cfg.plugins.lgtv.name}
+  '' + ''
+    }
   '');
 
 in
@@ -585,6 +597,46 @@ in
       default = null;
       description = "UniFi network controller telemetry, read-only (presence enables the plugin)";
     };
+
+    plugins.lgtv = mkOption {
+      type = types.nullOr (types.submodule {
+        options = {
+          host = mkOption {
+            type = types.str;
+            example = "192.0.2.80";
+            description = "Rooted LG webOS TV hostname or LAN IP address";
+          };
+          port = mkOption {
+            type = types.port;
+            default = 22;
+            description = "SSH port on the TV";
+          };
+          user = mkOption {
+            type = types.str;
+            default = "root";
+            description = "SSH username on the TV";
+          };
+          sshKeyFile = mkOption {
+            type = types.path;
+            description = "Path to a read-only SSH private key file accepted by the TV";
+          };
+          hostKey = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePinnedHostKey";
+            description = "Optional pinned SSH host public key in authorized_keys format";
+          };
+          name = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "living-room-tv";
+            description = "Optional human-friendly device name for metrics and RPC output";
+          };
+        };
+      });
+      default = null;
+      description = "Rooted LG webOS TV telemetry over local SSH, read-only (presence enables the plugin)";
+    };
   };
 
   config = mkIf cfg.enable {
@@ -640,6 +692,7 @@ in
         ++ lib.optional (cfg.plugins.roborock != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.roborock.bootstrapFile}"
         ++ lib.optional (cfg.plugins.hikvision != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.hikvision.credentialsFile}"
         ++ lib.optional (cfg.plugins.unifi != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.unifi.apiKeyFile}"
+        ++ lib.optional (cfg.plugins.lgtv != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.lgtv.sshKeyFile}"
         ;
     in {
       description = "GoHome";

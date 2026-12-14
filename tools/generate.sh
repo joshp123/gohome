@@ -21,4 +21,5 @@ protoc \
   proto/plugins/sonos.proto \
   proto/plugins/casambi.proto \
   proto/plugins/brother.proto \
-  proto/plugins/unifi.proto
+  proto/plugins/unifi.proto \
+  proto/plugins/lgtv.proto
