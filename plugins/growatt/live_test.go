@@ -30,6 +30,7 @@ func TestLivePlantDevicePower(t *testing.T) {
 	}
 	if timestamp == nil || math.IsNaN(watts) || math.IsInf(watts, 0) {
 		t.Fatal("missing device reading")
+		return
 	}
 	t.Logf("plant's inverter returned power; source reading age %s", time.Since(*timestamp).Round(time.Minute))
 }

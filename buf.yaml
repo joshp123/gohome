@@ -3,6 +3,7 @@ modules:
   - path: .
     excludes:
       - vendor
+      - .devenv
 lint:
   use:
     - STANDARD
