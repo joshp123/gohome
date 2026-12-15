@@ -1,0 +1,114 @@
+syntax = "proto3";
+
+package gohome.plugins.internet.v1;
+
+option go_package = "github.com/joshp123/gohome/proto/gen/plugins/internet/v1;internetv1";
+
+import "google/protobuf/timestamp.proto";
+
+// InternetProbeTarget names one ICMP target probed by the internet plugin.
+message InternetProbeTarget {
+  string name = 1;
+  string address = 2;
+}
+
+// InternetConfig configures vendor-agnostic active network probing (ICMP, DNS,
+// HTTPS reachability, and persisted WAN/LAN outage tracking).
+message InternetConfig {
+  // Local gateway IPv4 address probed with role="gateway" to separate local
+  // LAN/router stalls from upstream ISP faults, e.g. "192.0.2.1".
+  string gateway_address = 1;
+  // External IPv4 targets probed concurrently with role="external".
+  // Defaults to Cloudflare (1.1.1.1), Google (8.8.8.8), and Quad9 (9.9.9.9).
+  repeated InternetProbeTarget external_targets = 2;
+  // Seconds between ICMP probe rounds (default 2).
+  uint32 icmp_interval_seconds = 3;
+  // Per-target ICMP timeout in milliseconds (default 1500).
+  uint32 icmp_timeout_milliseconds = 4;
+  // Local DNS resolver IPv4 address to test end-to-end resolution
+  // (defaults to gateway_address).
+  string dns_resolver = 5;
+  // Benign public domains rotated for synthetic DNS checks
+  // (defaults to example.com, cloudflare.com, google.com).
+  repeated string dns_probe_domains = 6;
+  // Seconds between DNS checks (default 30).
+  uint32 dns_interval_seconds = 7;
+  // Lightweight HTTPS probe URL (default "https://1.1.1.1/cdn-cgi/trace").
+  string https_url = 8;
+  // Label name for the HTTPS probe target (default "cloudflare").
+  string https_target_name = 9;
+  // Seconds between HTTPS checks (default 30).
+  uint32 https_interval_seconds = 10;
+  // Consecutive seconds with all external targets unreachable before recording
+  // a confirmed outage (default 10).
+  uint32 outage_threshold_seconds = 11;
+  // Path to persist outage counts and recent outage records across restarts
+  // (default "/var/lib/gohome/internet-outages.json").
+  string state_file = 12;
+}
+
+message IcmpTargetStatus {
+  string name = 1;
+  string role = 2;
+  bool reachable = 3;
+  optional double last_rtt_milliseconds = 4;
+  optional double jitter_milliseconds = 5;
+  uint64 probes_sent = 6;
+  uint64 probes_failed = 7;
+}
+
+message DnsProbeStatus {
+  string resolver = 1;
+  bool ok = 2;
+  optional double lookup_milliseconds = 3;
+  uint64 checks_total = 4;
+  uint64 failures_total = 5;
+  google.protobuf.Timestamp observed_at = 6;
+}
+
+message HttpsProbeStatus {
+  string target = 1;
+  bool ok = 2;
+  optional double ttfb_milliseconds = 3;
+  optional double total_milliseconds = 4;
+  uint32 status_code = 5;
+  string edge_location = 6;
+  uint64 checks_total = 7;
+  uint64 failures_total = 8;
+  google.protobuf.Timestamp observed_at = 9;
+}
+
+message OutageRecord {
+  string scope = 1;
+  google.protobuf.Timestamp started_at = 2;
+  google.protobuf.Timestamp ended_at = 3;
+  double duration_seconds = 4;
+}
+
+message OutageSummary {
+  uint64 wan_outages_total = 1;
+  uint64 lan_outages_total = 2;
+  string active_outage_scope = 3;
+  google.protobuf.Timestamp active_outage_started_at = 4;
+  repeated OutageRecord recent_outages = 5;
+}
+
+message InternetStatus {
+  bool wan_up = 1;
+  bool gateway_up = 2;
+  repeated IcmpTargetStatus icmp_targets = 3;
+  DnsProbeStatus dns = 4;
+  HttpsProbeStatus https = 5;
+  OutageSummary outages = 6;
+  google.protobuf.Timestamp observed_at = 7;
+}
+
+message GetInternetStatusRequest {}
+
+message GetInternetStatusResponse {
+  InternetStatus status = 1;
+}
+
+service InternetService {
+  rpc GetInternetStatus(GetInternetStatusRequest) returns (GetInternetStatusResponse);
+}

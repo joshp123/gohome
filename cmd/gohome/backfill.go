@@ -11,6 +11,7 @@ import (
 	"github.com/joshp123/gohome/internal/config"
 	"github.com/joshp123/gohome/plugins/growatt"
 	"github.com/joshp123/gohome/plugins/tado"
+	"github.com/joshp123/gohome/plugins/unifi"
 )
 
 const defaultTadoBackfillStart = "2024-11-29"
@@ -26,6 +27,8 @@ func backfillMain(args []string) {
 		tadoBackfillCmd(args[1:])
 	case "growatt":
 		growattBackfillCmd(args[1:])
+	case "unifi":
+		unifiBackfillCmd(args[1:])
 	default:
 		backfillUsage()
 		os.Exit(2)
@@ -38,6 +41,7 @@ func backfillUsage() {
 	fmt.Println("Commands:")
 	fmt.Println("  tado --start YYYY-MM-DD --end YYYY-MM-DD [--zones name1,name2] [--config path]")
 	fmt.Println("  growatt [--max-weeks N] [--stop-after-empty-weeks N] [--chunk-delay 25s] [--rate-limit-backoff 2m] [--config path] [--import-url url]")
+	fmt.Println("  unifi [--config path] [--import-url url]")
 }
 
 func tadoBackfillCmd(args []string) {
@@ -147,4 +151,37 @@ func growattBackfillCmd(args []string) {
 	if err := client.ImportEnergyHistoryWithOptions(ctx, plant, opts); err != nil {
 		fatal("backfill growatt", err)
 	}
+}
+
+func unifiBackfillCmd(args []string) {
+	flags := flag.NewFlagSet("unifi", flag.ExitOnError)
+	configPath := flags.String("config", config.DefaultPath, "Path to config.pbtxt")
+	importURL := flags.String("import-url", unifi.DefaultImportURL, "VictoriaMetrics import URL")
+	_ = flags.Parse(args)
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fatal("backfill unifi", err)
+	}
+	if cfg.Unifi == nil {
+		fatal("backfill unifi", fmt.Errorf("unifi config missing"))
+	}
+
+	client, err := unifi.NewClient(unifi.ClientConfig{
+		BaseURL:            cfg.Unifi.GetBaseUrl(),
+		APIKeyFile:         cfg.Unifi.GetApiKeyFile(),
+		CredentialsFile:    cfg.Unifi.GetCredentialsFile(),
+		Site:               cfg.Unifi.GetSite(),
+		InsecureSkipVerify: cfg.Unifi.GetInsecureSkipVerify(),
+		TLSCertSHA256:      cfg.Unifi.GetTlsCertSha256(),
+	})
+	if err != nil {
+		fatal("backfill unifi", err)
+	}
+
+	count, err := unifi.BackfillSpeedtests(context.Background(), client, *importURL)
+	if err != nil {
+		fatal("backfill unifi", err)
+	}
+	fmt.Printf("backfill unifi: imported %d speedtest runs to %s\n", count, *importURL)
 }

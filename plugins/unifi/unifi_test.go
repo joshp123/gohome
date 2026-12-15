@@ -1,0 +1,217 @@
+package unifi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+func writeTempSecret(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write temp secret: %v", err)
+	}
+	return path
+}
+
+func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
+	var loginCount atomic.Int32
+	var expiredOnce atomic.Bool
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/login":
+			var body struct {
+				Username string `json:"username"`
+				Password string `json:"password"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Username != "viewer" || body.Password != "s3cret" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			loginCount.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "TOKEN", Value: "tok-valid", Path: "/"})
+			w.Header().Set("X-CSRF-Token", "csrf-123")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		case "/api/system":
+			if !hasValidCookie(r) {
+				http.Error(w, "unauth", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"ExampleGateway","hardware":{"shortname":"UDM"}}`))
+			return
+		case "/proxy/network/api/s/default/stat/health":
+			if !hasValidCookie(r) {
+				http.Error(w, "unauth", http.StatusUnauthorized)
+				return
+			}
+			// Simulate one expired session mid-scrape to verify single re-login retry.
+			if expiredOnce.CompareAndSwap(false, true) {
+				http.Error(w, "expired", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"subsystem":"wan","status":"ok","isp_name":"ExampleISP","asn":64512,"uptime_stats":{"WAN":{"uptime":86400}}}]}`))
+			return
+		case "/proxy/network/api/s/default/stat/device":
+			if !hasValidCookie(r) {
+				http.Error(w, "unauth", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{
+				"name":"ExampleGateway","model":"UDM","type":"udm","version":"6.0.19","state":1,"uptime":86400,"num_sta":12,"satisfaction":99,
+				"system-stats":{"cpu":"12.5","mem":"78.2"},
+				"sys_stats":{"loadavg_1":"0.40","loadavg_5":"0.55","loadavg_15":"0.60"},
+				"temperatures":[{"name":"Local","type":"board","value":61.5},{"name":"CPU","type":"cpu","value":58.0}],
+				"port_table":[
+					{"port_idx":1,"name":"Port 1","ifname":"eth0","network_name":"lan","is_uplink":false,"up":true,"speed":1000,"full_duplex":true,"rx_bytes":1000,"tx_bytes":2000,"rx_dropped":1,"tx_dropped":0,"rx_errors":0,"tx_errors":0},
+					{"port_idx":5,"name":"Port 5","ifname":"eth4","network_name":"wan","is_uplink":true,"up":true,"speed":1000,"full_duplex":true,"rx_bytes":50000,"tx_bytes":10000}
+				],
+				"network_table":[{"name":"Default","up":true,"active_dhcp_lease_count":10}],
+				"radio_table":[{"name":"rai0","radio":"na","channel":"100","ht":"80","tx_power":"20"}],
+				"radio_table_stats":[{"name":"rai0","radio":"na","channel":40,"tx_power":20,"cu_total":24,"cu_self_tx":12,"cu_self_rx":5,"cu_interf":3,"tx_retries_pct":3.2,"num_sta":6}],
+				"vap_table":[{"name":"rai0","radio":"na","essid":"Example5G","up":true,"state":"RUN","rx_bytes":9000,"tx_bytes":8000,"wifi_tx_attempts":500,"tx_retries":15,"tx_dropped":8614502001,"wifi_tx_dropped":42,"rx_dropped":3,"num_sta":6,"avg_client_signal":-62,"satisfaction":98}],
+				"wan1":{"up":true,"speed":1000,"rx_bytes":50000,"tx_bytes":10000,"rx_errors":0,"tx_errors":0},
+				"speedtest-status":{"rundate":1797224326,"latency":6.0,"xput_download":915.0,"xput_upload":760.0,"server":{"city":"Amsterdam","country":"NL"}}
+			}]}`))
+			return
+		case "/proxy/network/api/s/default/stat/sta":
+			_, _ = w.Write([]byte(`{"data":[
+				{"is_wired":true},
+				{"is_wired":false,"radio":"na","signal":-60,"anomalies":0},
+				{"is_wired":false,"radio":"na","signal":-80,"anomalies":2}
+			]}`))
+			return
+		case "/proxy/network/v2/api/site/default/lan/enriched-configuration":
+			_, _ = w.Write([]byte(`[{"configuration":{"name":"Default","enabled":true},"statistics":{"dhcp_active_leases":14,"dhcp_max_leases":249}}]`))
+			return
+		case "/proxy/network/v2/api/site/default/speedtest":
+			_, _ = w.Write([]byte(`[{"time":1797137926000,"download_mbps":900.5,"upload_mbps":740.2,"latency_ms":5.0,"city":"Amsterdam","country":"NL"}]`))
+			return
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	certSum := sha256.Sum256(srv.Certificate().Raw)
+	fingerprint := hex.EncodeToString(certSum[:])
+	credsPath := writeTempSecret(t, "viewer:s3cret\n")
+
+	client, err := NewClient(ClientConfig{
+		BaseURL:         srv.URL,
+		CredentialsFile: credsPath,
+		Site:            "default",
+		TLSCertSHA256:   fingerprint,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	summary, err := client.FetchSiteSummary(context.Background())
+	if err != nil {
+		t.Fatalf("FetchSiteSummary failed: %v", err)
+	}
+	if loginCount.Load() != 2 {
+		t.Fatalf("expected 2 logins (initial + 401 refresh), got %d", loginCount.Load())
+	}
+	if summary.WiredClients != 1 || summary.WirelessClients != 2 {
+		t.Fatalf("unexpected client counts: wired=%d wireless=%d", summary.WiredClients, summary.WirelessClients)
+	}
+	if len(summary.LanPorts) != 1 || summary.LanPorts[0].PortIndex != 1 {
+		t.Fatalf("expected only non-uplink LAN port 1, got %+v", summary.LanPorts)
+	}
+	if len(summary.LanSubnets) != 1 || summary.LanSubnets[0].DHCPLeasesActive == nil || *summary.LanSubnets[0].DHCPLeasesActive != 14 {
+		t.Fatalf("expected enriched DHCP active leases=14, got %+v", summary.LanSubnets)
+	}
+	if len(summary.WifiRadios) != 1 || summary.WifiRadios[0].Channel == nil || *summary.WifiRadios[0].Channel != 40 {
+		t.Fatalf("expected actual radio channel 40 (not configured 100), got %+v", summary.WifiRadios)
+	}
+	if len(summary.WifiVaps) != 1 || summary.WifiVaps[0].TxDropped == nil || *summary.WifiVaps[0].TxDropped != 42 {
+		t.Fatalf("expected wifi_tx_dropped=42 (not bogus tx_dropped), got %+v", summary.WifiVaps)
+	}
+	if len(summary.WifiBandSummaries) != 1 || summary.WifiBandSummaries[0].WeakSignalClients != 1 || summary.WifiBandSummaries[0].Anomalies != 2 {
+		t.Fatalf("unexpected wifi band summary: %+v", summary.WifiBandSummaries)
+	}
+	if len(summary.Devices) != 1 || len(summary.Devices[0].Temperatures) != 2 {
+		t.Fatalf("expected 2 hardware temperatures, got %+v", summary.Devices)
+	}
+	if summary.Wan == nil || summary.Wan.LatestSpeedtest == nil || summary.Wan.LatestSpeedtest.DownloadMegabitsPerSec != 915.0 {
+		t.Fatalf("unexpected WAN speedtest: %+v", summary.Wan)
+	}
+
+	// Verify Prometheus collector gathers cleanly without duplicate descriptors or panics.
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(NewMetricsCollector(client))
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather failed: %v", err)
+	}
+	found := make(map[string]bool, len(families))
+	for _, mf := range families {
+		found[mf.GetName()] = true
+	}
+	for _, want := range []string{
+		"gohome_unifi_lan_port_rx_bytes_total",
+		"gohome_unifi_lan_dhcp_leases_active",
+		"gohome_unifi_wifi_radio_channel_utilization_percent",
+		"gohome_unifi_wifi_vap_tx_dropped_total",
+		"gohome_unifi_wifi_clients_weak_signal",
+		"gohome_unifi_wan_rx_bytes_total",
+		"gohome_unifi_wan_speedtest_download_megabits_per_second",
+		"gohome_unifi_device_temperature_celsius",
+	} {
+		if !found[want] {
+			t.Errorf("missing expected metric %q", want)
+		}
+	}
+
+	// Verify speedtest backfill posts valid Prometheus import lines.
+	var importedBody string
+	vmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		importedBody = string(raw)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer vmSrv.Close()
+
+	n, err := BackfillSpeedtests(context.Background(), client, vmSrv.URL)
+	if err != nil || n != 1 {
+		t.Fatalf("BackfillSpeedtests got n=%d err=%v", n, err)
+	}
+	if !strings.Contains(importedBody, `gohome_unifi_wan_speedtest_download_megabits_per_second{instance="gohome",job="gohome",source="unifi",site="default"} 900.500 1797137926000`) {
+		t.Fatalf("unexpected imported payload:\n%s", importedBody)
+	}
+
+	// Verify wrong TLS fingerprint is rejected.
+	badClient, err := NewClient(ClientConfig{
+		BaseURL:         srv.URL,
+		CredentialsFile: credsPath,
+		TLSCertSHA256:   strings.Repeat("0", 64),
+	})
+	if err != nil {
+		t.Fatalf("NewClient bad fingerprint: %v", err)
+	}
+	if _, err := badClient.FetchSiteSummary(context.Background()); err == nil {
+		t.Fatalf("expected TLS fingerprint mismatch error, got nil")
+	}
+}
+
+func hasValidCookie(r *http.Request) bool {
+	c, err := r.Cookie("TOKEN")
+	return err == nil && c.Value == "tok-valid"
+}

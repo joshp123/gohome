@@ -136,8 +136,8 @@ func Validate(cfg *configv1.Config) error {
 	if cfg.Unifi != nil && cfg.Unifi.BaseUrl == "" {
 		return fmt.Errorf("unifi.base_url is required")
 	}
-	if cfg.Unifi != nil && cfg.Unifi.ApiKeyFile == "" {
-		return fmt.Errorf("unifi.api_key_file is required")
+	if cfg.Unifi != nil && cfg.Unifi.ApiKeyFile == "" && cfg.Unifi.CredentialsFile == "" {
+		return fmt.Errorf("unifi.credentials_file or unifi.api_key_file is required")
 	}
 	if cfg.Lgtv != nil && cfg.Lgtv.Host == "" {
 		return fmt.Errorf("lgtv.host is required")
@@ -197,6 +197,9 @@ func EnabledPlugins(cfg *configv1.Config) map[string]bool {
 	}
 	if cfg.Lgtv != nil {
 		enabled["lgtv"] = true
+	}
+	if cfg.Internet != nil {
+		enabled["internet"] = true
 	}
 	return enabled
 }

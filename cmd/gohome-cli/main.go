@@ -137,6 +137,10 @@ parsed:
 		return withPluginConn(ctx, out, addrs, "lgtv", func(conn *grpc.ClientConn) int {
 			return lgtvCmd(ctx, conn, out, args[1:])
 		})
+	case "internet":
+		return withPluginConn(ctx, out, addrs, "internet", func(conn *grpc.ClientConn) int {
+			return internetCmd(ctx, conn, out, args[1:])
+		})
 	default:
 		out.WriteError("gohome-cli", fmt.Errorf("unknown command %q", args[0]), render.ExitUsageError)
 		writeRootUsage(out)
@@ -529,6 +533,7 @@ func writeRootUsage(out render.Renderer) {
 				"brother <status>",
 				"unifi <status>",
 				"lgtv <status>",
+				"internet <status>",
 			},
 		},
 		{

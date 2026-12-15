@@ -157,9 +157,15 @@ ${lib.concatMapStringsSep "\n" (cover: ''
   '' + optionalString (cfg.plugins.unifi != null) (''
     unifi {
       base_url: ${textprotoString cfg.plugins.unifi.baseUrl}
-      api_key_file: ${textprotoString cfg.plugins.unifi.apiKeyFile}
       site: ${textprotoString cfg.plugins.unifi.site}
       insecure_skip_verify: ${if cfg.plugins.unifi.insecureSkipVerify then "true" else "false"}
+  '' + optionalString (cfg.plugins.unifi.apiKeyFile != null) ''
+      api_key_file: ${textprotoString cfg.plugins.unifi.apiKeyFile}
+  '' + optionalString (cfg.plugins.unifi.credentialsFile != null) ''
+      credentials_file: ${textprotoString cfg.plugins.unifi.credentialsFile}
+  '' + optionalString (cfg.plugins.unifi.tlsCertSha256 != null) ''
+      tls_cert_sha256: ${textprotoString cfg.plugins.unifi.tlsCertSha256}
+  '' + ''
     }
   '') + optionalString (cfg.plugins.lgtv != null) (''
     lgtv {
@@ -172,6 +178,30 @@ ${lib.concatMapStringsSep "\n" (cover: ''
   '' + optionalString (cfg.plugins.lgtv.name != null) ''
       name: ${textprotoString cfg.plugins.lgtv.name}
   '' + ''
+    }
+  '') + optionalString (cfg.plugins.internet != null) (''
+    internet {
+  '' + optionalString (cfg.plugins.internet.gatewayAddress != null) ''
+      gateway_address: ${textprotoString cfg.plugins.internet.gatewayAddress}
+  '' + lib.concatMapStringsSep "" (t: ''
+      external_targets {
+        name: ${textprotoString t.name}
+        address: ${textprotoString t.address}
+      }
+  '') cfg.plugins.internet.externalTargets + ''
+      icmp_interval_seconds: ${toString cfg.plugins.internet.icmpIntervalSeconds}
+      icmp_timeout_milliseconds: ${toString cfg.plugins.internet.icmpTimeoutMilliseconds}
+  '' + optionalString (cfg.plugins.internet.dnsResolver != null) ''
+      dns_resolver: ${textprotoString cfg.plugins.internet.dnsResolver}
+  '' + lib.concatMapStringsSep "" (d: ''
+      dns_probe_domains: ${textprotoString d}
+  '') cfg.plugins.internet.dnsProbeDomains + ''
+      dns_interval_seconds: ${toString cfg.plugins.internet.dnsIntervalSeconds}
+      https_url: ${textprotoString cfg.plugins.internet.httpsUrl}
+      https_target_name: ${textprotoString cfg.plugins.internet.httpsTargetName}
+      https_interval_seconds: ${toString cfg.plugins.internet.httpsIntervalSeconds}
+      outage_threshold_seconds: ${toString cfg.plugins.internet.outageThresholdSeconds}
+      state_file: ${textprotoString cfg.plugins.internet.stateFile}
     }
   '');
 
@@ -579,8 +609,14 @@ in
             description = "UniFi OS / Network controller origin";
           };
           apiKeyFile = mkOption {
-            type = types.path;
-            description = "Path to a read-only file holding the UniFi Network API key";
+            type = types.nullOr types.path;
+            default = null;
+            description = "Optional path to a read-only file holding a UniFi Network API key";
+          };
+          credentialsFile = mkOption {
+            type = types.nullOr types.path;
+            default = null;
+            description = "Optional path to a one-line username:password file for local-only Viewer session auth (preferred)";
           };
           site = mkOption {
             type = types.str;
@@ -589,13 +625,93 @@ in
           };
           insecureSkipVerify = mkOption {
             type = types.bool;
-            default = true;
-            description = "Skip TLS verification for self-signed local controller certificates";
+            default = false;
+            description = "Skip TLS verification when tlsCertSha256 is unset";
+          };
+          tlsCertSha256 = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "Optional lowercase hex SHA-256 fingerprint of the controller leaf TLS certificate";
           };
         };
       });
       default = null;
       description = "UniFi network controller telemetry, read-only (presence enables the plugin)";
+    };
+
+    plugins.internet = mkOption {
+      type = types.nullOr (types.submodule {
+        options = {
+          gatewayAddress = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "192.0.2.1";
+            description = "Local gateway IPv4 address probed to separate LAN stalls from WAN outages";
+          };
+          externalTargets = mkOption {
+            type = types.listOf (types.submodule {
+              options = {
+                name = mkOption { type = types.str; };
+                address = mkOption { type = types.str; };
+              };
+            });
+            default = [ ];
+            description = "External IPv4 targets probed concurrently (empty uses Cloudflare, Google, Quad9)";
+          };
+          icmpIntervalSeconds = mkOption {
+            type = types.ints.positive;
+            default = 2;
+            description = "Seconds between concurrent ICMP probe rounds";
+          };
+          icmpTimeoutMilliseconds = mkOption {
+            type = types.ints.positive;
+            default = 1500;
+            description = "Per-target ICMP echo timeout in milliseconds";
+          };
+          dnsResolver = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "Local DNS resolver IPv4 address (defaults to gatewayAddress)";
+          };
+          dnsProbeDomains = mkOption {
+            type = types.listOf types.str;
+            default = [ ];
+            description = "Benign public domains rotated for synthetic DNS checks";
+          };
+          dnsIntervalSeconds = mkOption {
+            type = types.ints.positive;
+            default = 30;
+            description = "Seconds between synthetic DNS checks";
+          };
+          httpsUrl = mkOption {
+            type = types.str;
+            default = "https://1.1.1.1/cdn-cgi/trace";
+            description = "Lightweight HTTPS probe URL";
+          };
+          httpsTargetName = mkOption {
+            type = types.str;
+            default = "cloudflare";
+            description = "Target label for the HTTPS probe";
+          };
+          httpsIntervalSeconds = mkOption {
+            type = types.ints.positive;
+            default = 30;
+            description = "Seconds between lightweight HTTPS checks";
+          };
+          outageThresholdSeconds = mkOption {
+            type = types.ints.positive;
+            default = 10;
+            description = "Consecutive seconds all external targets must fail before recording an outage";
+          };
+          stateFile = mkOption {
+            type = types.str;
+            default = "/var/lib/gohome/internet-outages.json";
+            description = "Path to persist confirmed outage counts and recent outage records";
+          };
+        };
+      });
+      default = null;
+      description = "Vendor-agnostic active internet and gateway prober (ICMP, DNS, HTTPS, outages)";
     };
 
     plugins.lgtv = mkOption {
@@ -671,6 +787,10 @@ in
         assertion = cfg.plugins.roborock == null || cfg.plugins.roborock.bootstrapFile != null;
         message = "services.gohome.plugins.roborock.bootstrapFile is required when roborock is enabled";
       }
+      {
+        assertion = cfg.plugins.unifi == null || cfg.plugins.unifi.apiKeyFile != null || cfg.plugins.unifi.credentialsFile != null;
+        message = "services.gohome.plugins.unifi requires either credentialsFile or apiKeyFile";
+      }
     ];
 
     users.users.gohome = {
@@ -691,7 +811,8 @@ in
         ++ lib.optional (cfg.plugins.growatt != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.growatt.tokenFile}"
         ++ lib.optional (cfg.plugins.roborock != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.roborock.bootstrapFile}"
         ++ lib.optional (cfg.plugins.hikvision != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.hikvision.credentialsFile}"
-        ++ lib.optional (cfg.plugins.unifi != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.unifi.apiKeyFile}"
+        ++ lib.optional (cfg.plugins.unifi != null && cfg.plugins.unifi.apiKeyFile != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.unifi.apiKeyFile}"
+        ++ lib.optional (cfg.plugins.unifi != null && cfg.plugins.unifi.credentialsFile != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.unifi.credentialsFile}"
         ++ lib.optional (cfg.plugins.lgtv != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.lgtv.sshKeyFile}"
         ;
     in {

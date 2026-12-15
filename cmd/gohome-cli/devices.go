@@ -11,6 +11,7 @@ import (
 	casambiv1 "github.com/joshp123/gohome/proto/gen/plugins/casambi/v1"
 	daikinv1 "github.com/joshp123/gohome/proto/gen/plugins/daikin/v1"
 	growattv1 "github.com/joshp123/gohome/proto/gen/plugins/growatt/v1"
+	internetv1 "github.com/joshp123/gohome/proto/gen/plugins/internet/v1"
 	lgtvv1 "github.com/joshp123/gohome/proto/gen/plugins/lgtv/v1"
 	p1v1 "github.com/joshp123/gohome/proto/gen/plugins/p1_homewizard/v1"
 	shellyv1 "github.com/joshp123/gohome/proto/gen/plugins/shelly/v1"
@@ -482,7 +483,72 @@ func unifiCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, a
 		{Key: "site", Value: s.GetSite()},
 		{Key: "wired_clients", Value: strconv.FormatUint(s.GetWiredClients(), 10)},
 		{Key: "wireless_clients", Value: strconv.FormatUint(s.GetWirelessClients(), 10)},
+		{Key: "lan_ports", Value: strconv.Itoa(len(s.LanPorts))},
+		{Key: "wifi_radios", Value: strconv.Itoa(len(s.WifiRadios))},
+		{Key: "wifi_vaps", Value: strconv.Itoa(len(s.WifiVaps))},
 		{Key: "devices", Value: strconv.Itoa(len(s.Devices))},
+	}
+	if w := s.GetWan(); w != nil {
+		pairs = append(pairs, render.KeyValue{Key: "wan_up", Value: strconv.FormatBool(w.GetUp())})
+		if w.LinkSpeedMegabitsPerSecond != nil {
+			pairs = append(pairs, render.KeyValue{Key: "wan_link_mbps", Value: fmt.Sprintf("%.0f Mbps", w.GetLinkSpeedMegabitsPerSecond())})
+		}
+		if st := w.GetLatestSpeedtest(); st != nil {
+			pairs = append(pairs, render.KeyValue{
+				Key:   "wan_speedtest",
+				Value: fmt.Sprintf("%.0f/%.0f Mbps (%.0f ms)", st.GetDownloadMegabitsPerSecond(), st.GetUploadMegabitsPerSecond(), st.GetLatencyMilliseconds()),
+			})
+		}
+	}
+	_ = out.WriteKeyValues(pairs)
+	return render.ExitOK
+}
+
+func internetCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
+	client := internetv1.NewInternetServiceClient(conn)
+	resp, err := client.GetInternetStatus(ctx, &internetv1.GetInternetStatusRequest{})
+	if err != nil {
+		out.WriteError("internet status", err, render.ExitRuntimeError)
+		return render.ExitRuntimeError
+	}
+	if out.Format == render.FormatJSON {
+		_ = out.WriteProto(resp)
+		return render.ExitOK
+	}
+	s := resp.GetStatus()
+	pairs := []render.KeyValue{
+		{Key: "wan_up", Value: strconv.FormatBool(s.GetWanUp())},
+		{Key: "gateway_up", Value: strconv.FormatBool(s.GetGatewayUp())},
+	}
+	for _, t := range s.GetIcmpTargets() {
+		val := "down"
+		if t.GetReachable() && t.LastRttMilliseconds != nil {
+			val = fmt.Sprintf("%.2f ms", t.GetLastRttMilliseconds())
+			if t.JitterMilliseconds != nil {
+				val = fmt.Sprintf("%.2f ms (jitter %.2f ms)", t.GetLastRttMilliseconds(), t.GetJitterMilliseconds())
+			}
+		}
+		pairs = append(pairs, render.KeyValue{Key: "icmp_" + t.GetName(), Value: val})
+	}
+	if d := s.GetDns(); d != nil && d.GetChecksTotal() > 0 {
+		val := "fail"
+		if d.GetOk() && d.LookupMilliseconds != nil {
+			val = fmt.Sprintf("%.1f ms", d.GetLookupMilliseconds())
+		}
+		pairs = append(pairs, render.KeyValue{Key: "dns_" + d.GetResolver(), Value: val})
+	}
+	if h := s.GetHttps(); h != nil && h.GetChecksTotal() > 0 {
+		val := "fail"
+		if h.GetOk() && h.TtfbMilliseconds != nil {
+			val = fmt.Sprintf("%.1f ms TTFB (%s)", h.GetTtfbMilliseconds(), h.GetEdgeLocation())
+		}
+		pairs = append(pairs, render.KeyValue{Key: "https_" + h.GetTarget(), Value: val})
+	}
+	if o := s.GetOutages(); o != nil {
+		pairs = append(pairs,
+			render.KeyValue{Key: "wan_outages", Value: strconv.FormatUint(o.GetWanOutagesTotal(), 10)},
+			render.KeyValue{Key: "lan_outages", Value: strconv.FormatUint(o.GetLanOutagesTotal(), 10)},
+		)
 	}
 	_ = out.WriteKeyValues(pairs)
 	return render.ExitOK

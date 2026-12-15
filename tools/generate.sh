@@ -22,4 +22,5 @@ protoc \
   proto/plugins/casambi.proto \
   proto/plugins/brother.proto \
   proto/plugins/unifi.proto \
-  proto/plugins/lgtv.proto
+  proto/plugins/lgtv.proto \
+  proto/plugins/internet.proto

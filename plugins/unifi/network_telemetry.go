@@ -1,52 +1,145 @@
 package unifi
 
 import (
+	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// SubsystemHealth holds one UniFi site health entry (wan, lan, wlan, www).
-type SubsystemHealth struct {
-	Subsystem              string
-	Status                 string
-	ActiveUsers            *uint64
-	ActiveGuests           *uint64
-	AdoptedDevices         *uint64
-	DisconnectedDevices    *uint64
-	TxBytesPerSecond       *float64
-	RxBytesPerSecond       *float64
-	WANLatencyMilliseconds *float64
-	WANUptimeSeconds       *float64
-	WANIP                  string
-	ISPName                string
+// SwitchPortTelemetry holds verified hardware switch port status and byte/error counters.
+// Note: UniFi Dream Machine switch drivers swap rx_packets/tx_packets on all ports,
+// so packet counters are intentionally excluded.
+type SwitchPortTelemetry struct {
+	DeviceName             string
+	PortIndex              uint32
+	Name                   string
+	InterfaceName          string
+	IsUplink               bool
+	Up                     bool
+	SpeedMegabitsPerSecond *float64
+	FullDuplex             bool
+	RxBytes                *uint64
+	TxBytes                *uint64
+	RxDropped              *uint64
+	TxDropped              *uint64
+	RxErrors               *uint64
+	TxErrors               *uint64
 }
 
-// NetworkDevice holds low-cardinality health telemetry for one adopted UniFi gateway, switch, or AP.
+// SubnetTelemetry holds DHCP pool and interface state for one local LAN subnet.
+type SubnetTelemetry struct {
+	Name             string
+	InterfaceName    string
+	Up               bool
+	DHCPLeasesActive *uint64
+	DHCPLeasesMax    *uint64
+}
+
+// WifiRadioTelemetry holds per-band RF channel, airtime utilization, and retry metrics.
+type WifiRadioTelemetry struct {
+	DeviceName                            string
+	Band                                  string
+	Channel                               *uint32
+	ChannelWidthMegahertz                 *uint32
+	TxPowerDBM                            *float64
+	ChannelUtilizationTotalPercent        *float64
+	ChannelUtilizationSelfTxPercent       *float64
+	ChannelUtilizationSelfRxPercent       *float64
+	ChannelUtilizationInterferencePercent *float64
+	TxRetriesPercent                      *float64
+	ActiveClients                         *uint64
+}
+
+// WifiVapTelemetry holds per-SSID/band monotonic traffic and RF quality counters.
+type WifiVapTelemetry struct {
+	DeviceName          string
+	Band                string
+	SSID                string
+	Up                  bool
+	RxBytes             *uint64
+	TxBytes             *uint64
+	TxAttempts          *uint64
+	TxRetries           *uint64
+	TxDropped           *uint64
+	RxDropped           *uint64
+	ActiveClients       *uint64
+	AvgClientSignalDBM  *float64
+	SatisfactionPercent *float64
+}
+
+// WifiBandClientSummary holds anonymous aggregate wireless client RF health per band.
+type WifiBandClientSummary struct {
+	Band              string
+	ActiveClients     uint64
+	WeakSignalClients uint64
+	MinSignalDBM      *float64
+	Anomalies         uint64
+}
+
+// WanSpeedtestSample holds one WAN speedtest measurement reported by the controller.
+type WanSpeedtestSample struct {
+	RunAt                    time.Time
+	DownloadMegabitsPerSec   float64
+	UploadMegabitsPerSec     float64
+	LatencyMilliseconds      float64
+	ServerCity               string
+	ServerCountry            string
+}
+
+// WanTelemetry holds orthogonal WAN physical link, monotonic traffic, uptime, and speedtest stats.
+type WanTelemetry struct {
+	DeviceName                 string
+	Up                         bool
+	LinkSpeedMegabitsPerSecond *float64
+	RxBytes                    *uint64
+	TxBytes                    *uint64
+	RxErrors                   *uint64
+	TxErrors                   *uint64
+	UptimeSeconds              *float64
+	ISPName                    string
+	ASN                        *uint64
+	LatestSpeedtest            *WanSpeedtestSample
+}
+
+// DeviceTemperature holds one named hardware thermal sensor reading.
+type DeviceTemperature struct {
+	Sensor  string
+	Celsius float64
+}
+
+// NetworkDevice holds hardware health telemetry for one adopted UniFi gateway, switch, or AP.
 type NetworkDevice struct {
-	MAC                 string
 	Name                string
 	Model               string
 	DeviceType          string
-	IP                  string
 	Version             string
 	Online              bool
 	UptimeSeconds       *float64
 	CPUPercent          *float64
 	MemoryPercent       *float64
-	TemperatureCelsius  *float64
+	LoadAverage1m       *float64
+	LoadAverage5m       *float64
+	LoadAverage15m      *float64
+	Temperatures        []DeviceTemperature
 	ActiveClients       *uint64
 	SatisfactionPercent *float64
 }
 
-// SiteSummary aggregates one read of UniFi OS + UniFi Network health, devices, and active client counts.
+// SiteSummary aggregates one read of UniFi OS + UniFi Network orthogonal telemetry.
 type SiteSummary struct {
 	ControllerName    string
 	HardwareShortname string
 	Site              string
 	WiredClients      uint64
 	WirelessClients   uint64
-	Subsystems        []SubsystemHealth
+	LanPorts          []SwitchPortTelemetry
+	LanSubnets        []SubnetTelemetry
+	WifiRadios        []WifiRadioTelemetry
+	WifiVaps          []WifiVapTelemetry
+	WifiBandSummaries []WifiBandClientSummary
+	Wan               *WanTelemetry
 	Devices           []NetworkDevice
 	ObservedAt        time.Time
 }
@@ -63,18 +156,16 @@ type healthEnvelope struct {
 }
 
 type healthWireEntry struct {
-	Subsystem       string   `json:"subsystem"`
-	Status          string   `json:"status"`
-	NumUser         *uint64  `json:"num_user"`
-	NumGuest        *uint64  `json:"num_guest"`
-	NumAdopted      *uint64  `json:"num_adopted"`
-	NumDisconnected *uint64  `json:"num_disconnected"`
-	TxBytesRate     *float64 `json:"tx_bytes-r"`
-	RxBytesRate     *float64 `json:"rx_bytes-r"`
-	Latency         *float64 `json:"latency"`
-	Uptime          *float64 `json:"uptime"`
-	WANIP           string   `json:"wan_ip"`
-	ISPName         string   `json:"isp_name"`
+	Subsystem   string   `json:"subsystem"`
+	Status      string   `json:"status"`
+	Uptime      *float64 `json:"uptime"`
+	ISPName     string   `json:"isp_name"`
+	ASN         *uint64  `json:"asn"`
+	UptimeStats struct {
+		WAN *struct {
+			Uptime *float64 `json:"uptime"`
+		} `json:"WAN"`
+	} `json:"uptime_stats"`
 }
 
 type deviceEnvelope struct {
@@ -82,21 +173,155 @@ type deviceEnvelope struct {
 }
 
 type deviceWireEntry struct {
-	MAC                 string   `json:"mac"`
-	Name                string   `json:"name"`
-	Model               string   `json:"model"`
-	Type                string   `json:"type"`
-	IP                  string   `json:"ip"`
-	Version             string   `json:"version"`
-	State               int      `json:"state"`
-	Uptime              *float64 `json:"uptime"`
-	NumSta              *uint64  `json:"num_sta"`
-	Satisfaction        *float64 `json:"satisfaction"`
-	GeneralTemperature  *float64 `json:"general_temperature"`
-	SystemStats         struct {
+	Name               string               `json:"name"`
+	Model              string               `json:"model"`
+	Type               string               `json:"type"`
+	Version            string               `json:"version"`
+	State              int                  `json:"state"`
+	Uptime             *float64             `json:"uptime"`
+	NumSta             *uint64              `json:"num_sta"`
+	Satisfaction       *float64             `json:"satisfaction"`
+	GeneralTemperature *float64             `json:"general_temperature"`
+	Temperatures       []deviceTempWire     `json:"temperatures"`
+	SystemStats        struct {
 		CPU string `json:"cpu"`
 		Mem string `json:"mem"`
 	} `json:"system-stats"`
+	SysStats struct {
+		LoadAvg1  string `json:"loadavg_1"`
+		LoadAvg5  string `json:"loadavg_5"`
+		LoadAvg15 string `json:"loadavg_15"`
+	} `json:"sys_stats"`
+	PortTable       []portWireEntry       `json:"port_table"`
+	NetworkTable    []networkWireEntry    `json:"network_table"`
+	RadioTable      []radioWireEntry      `json:"radio_table"`
+	RadioTableStats []radioStatsWireEntry `json:"radio_table_stats"`
+	VapTable        []vapWireEntry        `json:"vap_table"`
+	WAN1            *portWireEntry        `json:"wan1"`
+	Uplink          *uplinkWireEntry      `json:"uplink"`
+	SpeedtestStatus *speedtestStatusWire  `json:"speedtest-status"`
+}
+
+type deviceTempWire struct {
+	Name  string   `json:"name"`
+	Type  string   `json:"type"`
+	Value *float64 `json:"value"`
+}
+
+type portWireEntry struct {
+	PortIdx     uint32   `json:"port_idx"`
+	Name        string   `json:"name"`
+	IfName      string   `json:"ifname"`
+	NetworkName string   `json:"network_name"`
+	IsUplink    bool     `json:"is_uplink"`
+	Up          bool     `json:"up"`
+	Speed       *float64 `json:"speed"`
+	FullDuplex  bool     `json:"full_duplex"`
+	RxBytes     *uint64  `json:"rx_bytes"`
+	TxBytes     *uint64  `json:"tx_bytes"`
+	RxDropped   *uint64  `json:"rx_dropped"`
+	TxDropped   *uint64  `json:"tx_dropped"`
+	RxErrors    *uint64  `json:"rx_errors"`
+	TxErrors    *uint64  `json:"tx_errors"`
+}
+
+type uplinkWireEntry struct {
+	Up        bool     `json:"up"`
+	Speed     *float64 `json:"speed"`
+	RxBytes   *uint64  `json:"rx_bytes"`
+	TxBytes   *uint64  `json:"tx_bytes"`
+	RxErrors  *uint64  `json:"rx_errors"`
+	TxErrors  *uint64  `json:"tx_errors"`
+	Uptime    *float64 `json:"uptime"`
+}
+
+type networkWireEntry struct {
+	Name                 string  `json:"name"`
+	DomainName           string  `json:"domain_name"`
+	IfName               string  `json:"ip"`
+	Up                   bool    `json:"up"`
+	ActiveDHCPLeaseCount *uint64 `json:"active_dhcp_lease_count"`
+}
+
+type radioWireEntry struct {
+	Name    string          `json:"name"`
+	Radio   string          `json:"radio"`
+	Channel json.RawMessage `json:"channel"`
+	HT      json.RawMessage `json:"ht"`
+	TxPower json.RawMessage `json:"tx_power"`
+}
+
+type radioStatsWireEntry struct {
+	Name         string   `json:"name"`
+	Radio        string   `json:"radio"`
+	Channel      *uint32  `json:"channel"`
+	TxPower      *float64 `json:"tx_power"`
+	CuTotal      *float64 `json:"cu_total"`
+	CuSelfRx     *float64 `json:"cu_self_rx"`
+	CuSelfTx     *float64 `json:"cu_self_tx"`
+	CuInterf     *float64 `json:"cu_interf"`
+	TxRetriesPct *float64 `json:"tx_retries_pct"`
+	NumSta       *uint64  `json:"num_sta"`
+}
+
+type vapWireEntry struct {
+	Name            string   `json:"name"`
+	Radio           string   `json:"radio"`
+	ESSID           string   `json:"essid"`
+	Up              bool     `json:"up"`
+	State           string   `json:"state"`
+	RxBytes         *uint64  `json:"rx_bytes"`
+	TxBytes         *uint64  `json:"tx_bytes"`
+	WifiTxAttempts  *uint64  `json:"wifi_tx_attempts"`
+	TxRetries       *uint64  `json:"tx_retries"`
+	WifiTxDropped   *uint64  `json:"wifi_tx_dropped"`
+	RxDropped       *uint64  `json:"rx_dropped"`
+	NumSta          *uint64  `json:"num_sta"`
+	AvgClientSignal *float64 `json:"avg_client_signal"`
+	Satisfaction    *float64 `json:"satisfaction"`
+}
+
+type speedtestStatusWire struct {
+	RunDate      int64    `json:"rundate"`
+	Latency      *float64 `json:"latency"`
+	XputDownload *float64 `json:"xput_download"`
+	XputUpload   *float64 `json:"xput_upload"`
+	Server       struct {
+		City    string `json:"city"`
+		Country string `json:"country"`
+	} `json:"server"`
+}
+
+type speedtestHistoryWire struct {
+	Time         int64    `json:"time"`
+	DownloadMbps *float64 `json:"download_mbps"`
+	UploadMbps   *float64 `json:"upload_mbps"`
+	LatencyMs    *float64 `json:"latency_ms"`
+	City         string   `json:"city"`
+	Country      string   `json:"country"`
+	// Alternate field names seen in some UniFi Network versions.
+	XputDownload *float64 `json:"xput_download"`
+	XputUpload   *float64 `json:"xput_upload"`
+	Latency      *float64 `json:"latency"`
+}
+
+type lanEnrichedWire struct {
+	Configuration struct {
+		Name    string `json:"name"`
+		Enabled bool   `json:"enabled"`
+	} `json:"configuration"`
+	Statistics struct {
+		DHCPActiveLeases *uint64 `json:"dhcp_active_leases"`
+		DHCPMaxLeases    *uint64 `json:"dhcp_max_leases"`
+	} `json:"statistics"`
+	Details struct {
+		DHCPActiveLeases *uint64 `json:"dhcp_active_leases"`
+		DHCPMaxLeases    *uint64 `json:"dhcp_max_leases"`
+	} `json:"details"`
+	// Flat fallback fields in case Network returns them at top-level.
+	Name             string  `json:"name"`
+	DHCPActiveLeases *uint64 `json:"dhcp_active_leases"`
+	DHCPMaxLeases    *uint64 `json:"dhcp_max_leases"`
 }
 
 type clientEnvelope struct {
@@ -104,17 +329,76 @@ type clientEnvelope struct {
 }
 
 type clientWireEntry struct {
-	IsWired bool `json:"is_wired"`
+	IsWired   bool     `json:"is_wired"`
+	Radio     string   `json:"radio"`
+	Signal    *float64 `json:"signal"`
+	Anomalies *uint64  `json:"anomalies"`
 }
 
-func parsePercentString(raw string) *float64 {
+func normalizeBand(radio string) string {
+	switch strings.ToLower(strings.TrimSpace(radio)) {
+	case "ng", "2g", "2.4g", "2.4ghz":
+		return "2.4ghz"
+	case "na", "5g", "5ghz":
+		return "5ghz"
+	case "6e", "6g", "6ghz":
+		return "6ghz"
+	default:
+		return strings.ToLower(strings.TrimSpace(radio))
+	}
+}
+
+func normalizeSensorName(raw string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	trimmed = strings.ReplaceAll(trimmed, " ", "_")
+	if trimmed == "" {
+		return "general"
+	}
+	return trimmed
+}
+
+func parseFloatString(raw string) *float64 {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil
 	}
 	v, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return nil
 	}
 	return &v
+}
+
+func parseUint32Raw(raw json.RawMessage) *uint32 {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	trimmed = strings.Trim(trimmed, "\"")
+	v, err := strconv.ParseUint(trimmed, 10, 32)
+	if err != nil {
+		return nil
+	}
+	u := uint32(v)
+	return &u
+}
+
+func parseFloatRaw(raw json.RawMessage) *float64 {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	trimmed = strings.Trim(trimmed, "\"")
+	return parseFloatString(trimmed)
+}
+
+func normalizeTimestamp(ts int64) time.Time {
+	if ts <= 0 {
+		return time.Time{}
+	}
+	// UniFi mixes second epochs (~1.7e9) and millisecond epochs (~1.7e12).
+	if ts > 1_000_000_000_000 {
+		return time.UnixMilli(ts).UTC()
+	}
+	return time.Unix(ts, 0).UTC()
 }
