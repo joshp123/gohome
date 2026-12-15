@@ -72,6 +72,24 @@ type MetricsCollector struct {
 	deviceUptimeDesc  *prometheus.Desc
 	deviceClientsDesc *prometheus.Desc
 	deviceSatisfyDesc *prometheus.Desc
+
+	// Connected clients (per-device RF/link health + aggregate byte counters; zero sites/domains/DPI)
+	clientConnectedDesc   *prometheus.Desc
+	clientDownBytesDesc   *prometheus.Desc
+	clientUpBytesDesc     *prometheus.Desc
+	clientUptimeDesc      *prometheus.Desc
+	clientAnomaliesDesc   *prometheus.Desc
+	clientWiredSpeedDesc  *prometheus.Desc
+	clientWifiSignalDesc  *prometheus.Desc
+	clientWifiSNRDesc     *prometheus.Desc
+	clientWifiTxRateDesc  *prometheus.Desc
+	clientWifiRxRateDesc  *prometheus.Desc
+	clientWifiRetriesDesc *prometheus.Desc
+	clientWifiAttDesc     *prometheus.Desc
+	clientWifiNSSDesc     *prometheus.Desc
+	clientWifiMCSDesc     *prometheus.Desc
+	clientWifiWidthDesc   *prometheus.Desc
+	clientWifiSatisfyDesc *prometheus.Desc
 }
 
 // NewMetricsCollector creates a UniFi Prometheus collector backed by client.
@@ -80,6 +98,10 @@ func NewMetricsCollector(client *Client) *MetricsCollector {
 	radioLabels := []string{"site", "device", "band"}
 	vapLabels := []string{"site", "device", "band", "ssid"}
 	deviceLabels := []string{"site", "device", "model", "type"}
+	clientBaseLabels := []string{"site", "mac", "client", "connection"}
+	clientConnectedLabels := []string{"site", "mac", "client", "connection", "band", "ssid", "port"}
+	clientWiredLabels := []string{"site", "mac", "client", "port"}
+	clientWifiLabels := []string{"site", "mac", "client", "band", "ssid"}
 
 	return &MetricsCollector{
 		client: client,
@@ -344,6 +366,88 @@ func NewMetricsCollector(client *Client) *MetricsCollector {
 			"UniFi Wi-Fi/experience satisfaction score (percent)",
 			deviceLabels, nil,
 		),
+
+		// Connected clients
+		clientConnectedDesc: prometheus.NewDesc(
+			"gohome_unifi_client_connected",
+			"Connected client presence and attachment topology (1=connected)",
+			clientConnectedLabels, nil,
+		),
+		clientDownBytesDesc: prometheus.NewDesc(
+			"gohome_unifi_client_download_bytes_total",
+			"Monotonic bytes transmitted by the UniFi router or AP to a connected client (client download, UniFi tx_bytes)",
+			clientBaseLabels, nil,
+		),
+		clientUpBytesDesc: prometheus.NewDesc(
+			"gohome_unifi_client_upload_bytes_total",
+			"Monotonic bytes received by the UniFi router or AP from a connected client (client upload, UniFi rx_bytes)",
+			clientBaseLabels, nil,
+		),
+		clientUptimeDesc: prometheus.NewDesc(
+			"gohome_unifi_client_uptime_seconds",
+			"Current connection uptime of a client in seconds",
+			clientBaseLabels, nil,
+		),
+		clientAnomaliesDesc: prometheus.NewDesc(
+			"gohome_unifi_client_anomalies",
+			"UniFi reported connectivity anomalies for a connected client",
+			clientBaseLabels, nil,
+		),
+		clientWiredSpeedDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wired_speed_megabits_per_second",
+			"Negotiated Ethernet link speed for a wired client in megabits per second",
+			clientWiredLabels, nil,
+		),
+		clientWifiSignalDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_signal_dbm",
+			"Wireless client received signal strength in dBm",
+			clientWifiLabels, nil,
+		),
+		clientWifiSNRDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_snr_db",
+			"Wireless client signal-to-noise ratio in dB (UniFi rssi)",
+			clientWifiLabels, nil,
+		),
+		clientWifiTxRateDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_tx_rate_megabits_per_second",
+			"Wireless client negotiated transmit PHY rate in megabits per second",
+			clientWifiLabels, nil,
+		),
+		clientWifiRxRateDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_rx_rate_megabits_per_second",
+			"Wireless client negotiated receive PHY rate in megabits per second",
+			clientWifiLabels, nil,
+		),
+		clientWifiRetriesDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_tx_retries_percent",
+			"Wireless client transmit retry percentage over the latest inform window",
+			clientWifiLabels, nil,
+		),
+		clientWifiAttDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_tx_attempts_total",
+			"Monotonic wireless transmit attempts for a connected client",
+			clientWifiLabels, nil,
+		),
+		clientWifiNSSDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_nss",
+			"Wireless client negotiated MIMO spatial streams (NSS)",
+			clientWifiLabels, nil,
+		),
+		clientWifiMCSDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_tx_mcs",
+			"Wireless client negotiated transmit modulation and coding scheme (MCS) index",
+			clientWifiLabels, nil,
+		),
+		clientWifiWidthDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_channel_width_megahertz",
+			"Wireless client negotiated channel width in megahertz",
+			clientWifiLabels, nil,
+		),
+		clientWifiSatisfyDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_satisfaction_percent",
+			"UniFi wireless experience score for a connected client (percent)",
+			clientWifiLabels, nil,
+		),
 	}
 }
 
@@ -364,6 +468,11 @@ func (c *MetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 		c.wanSpeedDownDesc, c.wanSpeedUpDesc, c.wanSpeedLatDesc, c.wanSpeedLastRunDesc,
 		c.deviceUpDesc, c.deviceCPUDesc, c.deviceMemoryDesc, c.deviceLoadDesc,
 		c.deviceTempDesc, c.deviceUptimeDesc, c.deviceClientsDesc, c.deviceSatisfyDesc,
+		c.clientConnectedDesc, c.clientDownBytesDesc, c.clientUpBytesDesc,
+		c.clientUptimeDesc, c.clientAnomaliesDesc, c.clientWiredSpeedDesc,
+		c.clientWifiSignalDesc, c.clientWifiSNRDesc, c.clientWifiTxRateDesc, c.clientWifiRxRateDesc,
+		c.clientWifiRetriesDesc, c.clientWifiAttDesc, c.clientWifiNSSDesc, c.clientWifiMCSDesc,
+		c.clientWifiWidthDesc, c.clientWifiSatisfyDesc,
 	}
 	for _, d := range descs {
 		ch <- d
@@ -575,6 +684,79 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		if dev.SatisfactionPercent != nil {
 			ch <- prometheus.MustNewConstMetric(c.deviceSatisfyDesc, prometheus.GaugeValue, *dev.SatisfactionPercent, site, dev.Name, dev.Model, dev.DeviceType)
+		}
+	}
+
+	// Connected clients (per-device RF/link health + aggregate byte counters)
+	seenClients := make(map[string]struct{}, len(summary.Clients))
+	for _, cli := range summary.Clients {
+		if cli.MAC == "" {
+			continue
+		}
+		if _, exists := seenClients[cli.MAC]; exists {
+			continue
+		}
+		seenClients[cli.MAC] = struct{}{}
+
+		conn := "wifi"
+		portStr := ""
+		if cli.IsWired {
+			conn = "wired"
+			if cli.SwitchPort != nil {
+				portStr = strconv.FormatUint(uint64(*cli.SwitchPort), 10)
+			}
+		}
+
+		ch <- prometheus.MustNewConstMetric(c.clientConnectedDesc, prometheus.GaugeValue, 1.0, site, cli.MAC, cli.Name, conn, cli.Band, cli.SSID, portStr)
+		if cli.DownloadBytes != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientDownBytesDesc, prometheus.CounterValue, float64(*cli.DownloadBytes), site, cli.MAC, cli.Name, conn)
+		}
+		if cli.UploadBytes != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientUpBytesDesc, prometheus.CounterValue, float64(*cli.UploadBytes), site, cli.MAC, cli.Name, conn)
+		}
+		if cli.UptimeSeconds != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientUptimeDesc, prometheus.GaugeValue, *cli.UptimeSeconds, site, cli.MAC, cli.Name, conn)
+		}
+		if cli.Anomalies != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientAnomaliesDesc, prometheus.GaugeValue, float64(*cli.Anomalies), site, cli.MAC, cli.Name, conn)
+		}
+
+		if cli.IsWired {
+			if cli.WiredSpeedMegabits != nil {
+				ch <- prometheus.MustNewConstMetric(c.clientWiredSpeedDesc, prometheus.GaugeValue, *cli.WiredSpeedMegabits, site, cli.MAC, cli.Name, portStr)
+			}
+			continue
+		}
+
+		if cli.SignalDBM != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiSignalDesc, prometheus.GaugeValue, *cli.SignalDBM, site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.SNRDB != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiSNRDesc, prometheus.GaugeValue, *cli.SNRDB, site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.TxRateMegabits != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiTxRateDesc, prometheus.GaugeValue, *cli.TxRateMegabits, site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.RxRateMegabits != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiRxRateDesc, prometheus.GaugeValue, *cli.RxRateMegabits, site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.TxRetriesPercent != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiRetriesDesc, prometheus.GaugeValue, *cli.TxRetriesPercent, site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.TxAttempts != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiAttDesc, prometheus.CounterValue, float64(*cli.TxAttempts), site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.NSS != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiNSSDesc, prometheus.GaugeValue, float64(*cli.NSS), site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.TxMCS != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiMCSDesc, prometheus.GaugeValue, float64(*cli.TxMCS), site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.ChannelWidthMegahertz != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiWidthDesc, prometheus.GaugeValue, float64(*cli.ChannelWidthMegahertz), site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+		if cli.SatisfactionPercent != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiSatisfyDesc, prometheus.GaugeValue, *cli.SatisfactionPercent, site, cli.MAC, cli.Name, cli.Band, cli.SSID)
 		}
 	}
 }

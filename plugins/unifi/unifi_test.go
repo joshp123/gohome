@@ -89,11 +89,18 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 				"speedtest-status":{"rundate":1797224326,"latency":6.0,"xput_download":915.0,"xput_upload":760.0,"server":{"city":"Amsterdam","country":"NL"}}
 			}]}`))
 			return
+		case "/proxy/network/v2/api/site/default/clients/active":
+			_, _ = w.Write([]byte(`[
+				{"mac":"00:11:22:33:44:01","display_name":"fsociety-nas","is_wired":true,"sw_port":2,"wired_rate_mbps":1000,"uptime":3600,"rx_bytes":10000,"tx_bytes":40000,"anomalies":0},
+				{"mac":"00:11:22:33:44:02","display_name":"Workstation","is_wired":false,"radio":"na","essid":"Example5G","signal":-60,"rssi":36,"tx_rate":866000,"rx_rate":780000,"wifi_tx_retries_percentage":1.5,"wifi_tx_attempts":250,"mimo":"MIMO_2","tx_mcs_index":9,"channel_width":80,"wifi_experience_score":99,"uptime":1200,"rx_bytes":500,"tx_bytes":2500,"anomalies":0},
+				{"mac":"00:11:22:33:44:03","display_name":"Workstation","is_wired":false,"radio":"na","essid":"Example5G","signal":-80,"rssi":16,"tx_rate":234000,"rx_rate":292000,"wifi_tx_retries_percentage":22.3,"wifi_tx_attempts":400,"mimo":"MIMO_1","tx_mcs_index":5,"channel_width":80,"wifi_experience_score":95,"uptime":600,"rx_bytes":900,"tx_bytes":3200,"anomalies":2}
+			]`))
+			return
 		case "/proxy/network/api/s/default/stat/sta":
 			_, _ = w.Write([]byte(`{"data":[
-				{"is_wired":true},
-				{"is_wired":false,"radio":"na","signal":-60,"anomalies":0},
-				{"is_wired":false,"radio":"na","signal":-80,"anomalies":2}
+				{"mac":"00:11:22:33:44:01","name":"fsociety-nas","is_wired":true,"sw_port":2,"wired_rate_mbps":1000,"wired-rx_bytes":10000,"wired-tx_bytes":40000},
+				{"mac":"00:11:22:33:44:02","hostname":"Workstation","is_wired":false,"radio":"na","essid":"Example5G","signal":-60,"rssi":36,"tx_rate":866000,"rx_rate":780000,"anomalies":0},
+				{"mac":"00:11:22:33:44:03","hostname":"Workstation","is_wired":false,"radio":"na","essid":"Example5G","signal":-80,"rssi":16,"tx_rate":234000,"rx_rate":292000,"anomalies":2}
 			]}`))
 			return
 		case "/proxy/network/v2/api/site/default/lan/enriched-configuration":
@@ -147,6 +154,18 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 	if len(summary.WifiBandSummaries) != 1 || summary.WifiBandSummaries[0].WeakSignalClients != 1 || summary.WifiBandSummaries[0].Anomalies != 2 {
 		t.Fatalf("unexpected wifi band summary: %+v", summary.WifiBandSummaries)
 	}
+	if len(summary.Clients) != 3 {
+		t.Fatalf("expected 3 per-device clients, got %d", len(summary.Clients))
+	}
+	if summary.Clients[0].Name != "fsociety-nas" || summary.Clients[0].DownloadBytes == nil || *summary.Clients[0].DownloadBytes != 40000 || summary.Clients[0].UploadBytes == nil || *summary.Clients[0].UploadBytes != 10000 {
+		t.Fatalf("unexpected wired client bytes/direction: %+v", summary.Clients[0])
+	}
+	if summary.Clients[1].Name != "Workstation 44:02" || summary.Clients[2].Name != "Workstation 44:03" {
+		t.Fatalf("expected duplicate client names to be disambiguated by MAC suffix, got %q and %q", summary.Clients[1].Name, summary.Clients[2].Name)
+	}
+	if summary.Clients[1].TxRateMegabits == nil || *summary.Clients[1].TxRateMegabits != 866.0 || summary.Clients[1].NSS == nil || *summary.Clients[1].NSS != 2 {
+		t.Fatalf("unexpected wireless PHY parsing: %+v", summary.Clients[1])
+	}
 	if len(summary.Devices) != 1 || len(summary.Devices[0].Temperatures) != 2 {
 		t.Fatalf("expected 2 hardware temperatures, got %+v", summary.Devices)
 	}
@@ -174,6 +193,16 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 		"gohome_unifi_wan_rx_bytes_total",
 		"gohome_unifi_wan_speedtest_download_megabits_per_second",
 		"gohome_unifi_device_temperature_celsius",
+		"gohome_unifi_client_connected",
+		"gohome_unifi_client_download_bytes_total",
+		"gohome_unifi_client_upload_bytes_total",
+		"gohome_unifi_client_wired_speed_megabits_per_second",
+		"gohome_unifi_client_wifi_signal_dbm",
+		"gohome_unifi_client_wifi_tx_rate_megabits_per_second",
+		"gohome_unifi_client_wifi_tx_retries_percent",
+		"gohome_unifi_client_wifi_nss",
+		"gohome_unifi_client_wifi_tx_mcs",
+		"gohome_unifi_client_wifi_satisfaction_percent",
 	} {
 		if !found[want] {
 			t.Errorf("missing expected metric %q", want)

@@ -168,16 +168,20 @@ func (c *Client) FetchSiteSummary(ctx context.Context) (SiteSummary, error) {
 		return SiteSummary{}, err
 	}
 
-	var clients clientEnvelope
-	if err := c.getJSON(ctx, sitePath+"/stat/sta", &clients); err != nil {
-		return SiteSummary{}, err
+	var clientEntries []clientWireEntry
+	if err := c.getJSON(ctx, v2SitePath+"/clients/active", &clientEntries); err != nil {
+		var clients clientEnvelope
+		if err2 := c.getJSON(ctx, sitePath+"/stat/sta", &clients); err2 != nil {
+			return SiteSummary{}, err2
+		}
+		clientEntries = clients.Data
 	}
 
 	// Best-effort enriched DHCP pool stats (Network v2); gracefully omitted if unavailable.
 	var enrichedLAN []lanEnrichedWire
 	_ = c.getJSON(ctx, v2SitePath+"/lan/enriched-configuration", &enrichedLAN)
 
-	populateClients(&summary, clients.Data)
+	populateClients(&summary, clientEntries)
 	populateDevicesAndInterfaces(&summary, devices.Data, health.Data, enrichedLAN)
 
 	return summary, nil
@@ -234,35 +238,105 @@ func (c *Client) FetchSpeedtestHistory(ctx context.Context) ([]WanSpeedtestSampl
 
 func populateClients(summary *SiteSummary, clients []clientWireEntry) {
 	bandAgg := make(map[string]*WifiBandClientSummary)
+	seenMAC := make(map[string]struct{}, len(clients))
+	parsed := make([]NetworkClientTelemetry, 0, len(clients))
+
 	for _, sta := range clients {
 		if sta.IsWired {
 			summary.WiredClients++
+		} else {
+			summary.WirelessClients++
+			band := normalizeBand(sta.Radio)
+			if band != "" {
+				agg, ok := bandAgg[band]
+				if !ok {
+					agg = &WifiBandClientSummary{Band: band}
+					bandAgg[band] = agg
+				}
+				agg.ActiveClients++
+				if sta.Signal != nil && *sta.Signal < 0 {
+					if *sta.Signal <= weakSignalThresholdDBM {
+						agg.WeakSignalClients++
+					}
+					if agg.MinSignalDBM == nil || *sta.Signal < *agg.MinSignalDBM {
+						v := *sta.Signal
+						agg.MinSignalDBM = &v
+					}
+				}
+				if sta.Anomalies != nil {
+					agg.Anomalies += *sta.Anomalies
+				}
+			}
+		}
+
+		mac := strings.ToLower(strings.TrimSpace(sta.MAC))
+		if mac == "" {
 			continue
 		}
-		summary.WirelessClients++
-		band := normalizeBand(sta.Radio)
-		if band == "" {
+		if _, dup := seenMAC[mac]; dup {
 			continue
 		}
-		agg, ok := bandAgg[band]
-		if !ok {
-			agg = &WifiBandClientSummary{Band: band}
-			bandAgg[band] = agg
+		seenMAC[mac] = struct{}{}
+
+		// Normalize UniFi controller counters to client perspective:
+		// controller tx_bytes = router->client (client download);
+		// controller rx_bytes = client->router (client upload).
+		var downBytes, upBytes *uint64
+		if sta.IsWired {
+			downBytes = firstUint64(sta.TxBytes, sta.WiredTxBytes)
+			upBytes = firstUint64(sta.RxBytes, sta.WiredRxBytes)
+		} else {
+			downBytes = sta.TxBytes
+			upBytes = sta.RxBytes
 		}
-		agg.ActiveClients++
-		if sta.Signal != nil && *sta.Signal < 0 {
-			if *sta.Signal <= weakSignalThresholdDBM {
-				agg.WeakSignalClients++
-			}
-			if agg.MinSignalDBM == nil || *sta.Signal < *agg.MinSignalDBM {
-				v := *sta.Signal
-				agg.MinSignalDBM = &v
-			}
+
+		entry := NetworkClientTelemetry{
+			MAC:           mac,
+			Name:          resolveClientName(sta, mac),
+			IsWired:       sta.IsWired,
+			UptimeSeconds: nonNegativeFloat(sta.Uptime),
+			DownloadBytes: downBytes,
+			UploadBytes:   upBytes,
+			Anomalies:     sta.Anomalies,
 		}
-		if sta.Anomalies != nil {
-			agg.Anomalies += *sta.Anomalies
+		if sta.IsWired {
+			entry.SwitchPort = positiveUint32(sta.SwPort)
+			entry.WiredSpeedMegabits = positiveFloat(sta.WiredRateMbps)
+		} else {
+			entry.Band = normalizeBand(sta.Radio)
+			entry.SSID = strings.TrimSpace(sta.ESSID)
+			entry.SignalDBM = sanitizeSignal(sta.Signal)
+			entry.SNRDB = positiveFloat(sta.RSSI)
+			entry.TxRateMegabits = kbpsToMbps(sta.TxRateKbps)
+			entry.RxRateMegabits = kbpsToMbps(sta.RxRateKbps)
+			entry.TxRetriesPercent = nonNegativeFloat(sta.WifiTxRetriesPercent)
+			entry.TxAttempts = sta.WifiTxAttempts
+			entry.NSS = parseMIMOStreams(sta.MIMO, sta.NSS)
+			entry.TxMCS = firstUint32(sta.TxMCSIndex, sta.TxMCS)
+			entry.ChannelWidthMegahertz = positiveUint32(sta.ChannelWidth)
+			entry.SatisfactionPercent = sanitizeSatisfaction(firstFloat(sta.WifiExperienceScore, sta.Satisfaction))
+		}
+		parsed = append(parsed, entry)
+	}
+
+	// Disambiguate any duplicate display names (e.g. on v1 fallback) with the last 2 MAC octets.
+	nameCounts := make(map[string]int, len(parsed))
+	for _, c := range parsed {
+		nameCounts[c.Name]++
+	}
+	for i := range parsed {
+		if nameCounts[parsed[i].Name] > 1 {
+			if suffix := shortMACSuffix(parsed[i].MAC); suffix != "" && !strings.HasSuffix(strings.ToLower(parsed[i].Name), suffix) {
+				parsed[i].Name = parsed[i].Name + " " + suffix
+			}
 		}
 	}
+
+	sort.Slice(parsed, func(i, j int) bool {
+		return parsed[i].MAC < parsed[j].MAC
+	})
+	summary.Clients = parsed
+
 	bands := make([]string, 0, len(bandAgg))
 	for band := range bandAgg {
 		bands = append(bands, band)
@@ -271,6 +345,23 @@ func populateClients(summary *SiteSummary, clients []clientWireEntry) {
 	for _, band := range bands {
 		summary.WifiBandSummaries = append(summary.WifiBandSummaries, *bandAgg[band])
 	}
+}
+
+func resolveClientName(sta clientWireEntry, mac string) string {
+	for _, candidate := range []string{sta.DisplayName, sta.Name, sta.Hostname, sta.OUI} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			return trimmed
+		}
+	}
+	return mac
+}
+
+func shortMACSuffix(mac string) string {
+	parts := strings.Split(mac, ":")
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[len(parts)-2] + ":" + parts[len(parts)-1]
 }
 
 func populateDevicesAndInterfaces(

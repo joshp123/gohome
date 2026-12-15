@@ -78,6 +78,35 @@ type WifiBandClientSummary struct {
 	Anomalies         uint64
 }
 
+// NetworkClientTelemetry holds per-device RF, link health, and aggregate byte counters.
+// DownloadBytes and UploadBytes are normalized to the client's perspective:
+// UniFi's controller tx_bytes = router->client (client download),
+// UniFi's controller rx_bytes = client->router (client upload).
+// No sites, domains, destinations, DNS queries, or DPI categories are ever collected.
+type NetworkClientTelemetry struct {
+	MAC                    string
+	Name                   string
+	IsWired                bool
+	SwitchPort             *uint32
+	Band                   string
+	SSID                   string
+	UptimeSeconds          *float64
+	DownloadBytes          *uint64
+	UploadBytes            *uint64
+	WiredSpeedMegabits     *float64
+	SignalDBM              *float64
+	SNRDB                  *float64
+	TxRateMegabits         *float64
+	RxRateMegabits         *float64
+	TxRetriesPercent       *float64
+	TxAttempts             *uint64
+	NSS                    *uint32
+	TxMCS                  *uint32
+	ChannelWidthMegahertz  *uint32
+	SatisfactionPercent    *float64
+	Anomalies              *uint64
+}
+
 // WanSpeedtestSample holds one WAN speedtest measurement reported by the controller.
 type WanSpeedtestSample struct {
 	RunAt                    time.Time
@@ -139,6 +168,7 @@ type SiteSummary struct {
 	WifiRadios        []WifiRadioTelemetry
 	WifiVaps          []WifiVapTelemetry
 	WifiBandSummaries []WifiBandClientSummary
+	Clients           []NetworkClientTelemetry
 	Wan               *WanTelemetry
 	Devices           []NetworkDevice
 	ObservedAt        time.Time
@@ -328,11 +358,94 @@ type clientEnvelope struct {
 	Data []clientWireEntry `json:"data"`
 }
 
+// clientWireEntry decodes both UniFi Network v2 (/clients/active) and v1 (/stat/sta) client payloads.
 type clientWireEntry struct {
-	IsWired   bool     `json:"is_wired"`
-	Radio     string   `json:"radio"`
-	Signal    *float64 `json:"signal"`
-	Anomalies *uint64  `json:"anomalies"`
+	MAC                   string   `json:"mac"`
+	DisplayName           string   `json:"display_name"`
+	Name                  string   `json:"name"`
+	Hostname              string   `json:"hostname"`
+	OUI                   string   `json:"oui"`
+	IsWired               bool     `json:"is_wired"`
+	SwPort                *uint32  `json:"sw_port"`
+	WiredRateMbps         *float64 `json:"wired_rate_mbps"`
+	Radio                 string   `json:"radio"`
+	ESSID                 string   `json:"essid"`
+	Signal                *float64 `json:"signal"`
+	RSSI                  *float64 `json:"rssi"`
+	TxRateKbps            *float64 `json:"tx_rate"`
+	RxRateKbps            *float64 `json:"rx_rate"`
+	WifiTxRetriesPercent  *float64 `json:"wifi_tx_retries_percentage"`
+	WifiTxAttempts        *uint64  `json:"wifi_tx_attempts"`
+	MIMO                  string   `json:"mimo"`
+	NSS                   *uint32  `json:"nss"`
+	TxMCSIndex            *uint32  `json:"tx_mcs_index"`
+	TxMCS                 *uint32  `json:"tx_mcs"`
+	ChannelWidth          *uint32  `json:"channel_width"`
+	WifiExperienceScore   *float64 `json:"wifi_experience_score"`
+	Satisfaction          *float64 `json:"satisfaction"`
+	Anomalies             *uint64  `json:"anomalies"`
+	Uptime                *float64 `json:"uptime"`
+	RxBytes               *uint64  `json:"rx_bytes"`
+	TxBytes               *uint64  `json:"tx_bytes"`
+	WiredRxBytes          *uint64  `json:"wired-rx_bytes"`
+	WiredTxBytes          *uint64  `json:"wired-tx_bytes"`
+}
+
+func parseMIMOStreams(mimo string, fallback *uint32) *uint32 {
+	trimmed := strings.TrimSpace(strings.ToUpper(mimo))
+	if after, ok := strings.CutPrefix(trimmed, "MIMO_"); ok {
+		if n, err := strconv.ParseUint(after, 10, 32); err == nil && n > 0 {
+			v := uint32(n)
+			return &v
+		}
+	}
+	if fallback != nil && *fallback > 0 {
+		v := *fallback
+		return &v
+	}
+	return nil
+}
+
+func kbpsToMbps(v *float64) *float64 {
+	if v == nil || *v <= 0 || math.IsNaN(*v) || math.IsInf(*v, 0) {
+		return nil
+	}
+	mbps := *v / 1000.0
+	return &mbps
+}
+
+func positiveFloat(v *float64) *float64 {
+	if v == nil || *v <= 0 || math.IsNaN(*v) || math.IsInf(*v, 0) {
+		return nil
+	}
+	val := *v
+	return &val
+}
+
+func nonNegativeFloat(v *float64) *float64 {
+	if v == nil || *v < 0 || math.IsNaN(*v) || math.IsInf(*v, 0) {
+		return nil
+	}
+	val := *v
+	return &val
+}
+
+func positiveUint32(v *uint32) *uint32 {
+	if v == nil || *v == 0 {
+		return nil
+	}
+	val := *v
+	return &val
+}
+
+func firstUint32(vals ...*uint32) *uint32 {
+	for _, v := range vals {
+		if v != nil {
+			val := *v
+			return &val
+		}
+	}
+	return nil
 }
 
 func normalizeBand(radio string) string {

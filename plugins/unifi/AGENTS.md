@@ -21,7 +21,7 @@ Read-only network telemetry from a local UniFi OS / Network controller. Supports
 
 ## Metrics
 
-Low-cardinality infrastructure metrics only (no per-client MAC/IP/hostname series, no domains or DPI):
+Orthogonal infrastructure and per-device metrics (zero domains, URLs, destinations, DNS query logs, or DPI categories):
 
 - LAN:
   - `gohome_unifi_lan_clients_active{site}`
@@ -76,6 +76,23 @@ Low-cardinality infrastructure metrics only (no per-client MAC/IP/hostname serie
   - `gohome_unifi_device_uptime_seconds{site,device,model,type}`
   - `gohome_unifi_device_clients{site,device,model,type}`
   - `gohome_unifi_device_satisfaction_percent{site,device,model,type}`
+- Connected clients (per-device RF/link health + monotonic client-perspective traffic bytes):
+  - `gohome_unifi_client_connected{site,mac,client,connection,band,ssid,port}`
+  - `gohome_unifi_client_download_bytes_total{site,mac,client,connection}` (router TX -> client download)
+  - `gohome_unifi_client_upload_bytes_total{site,mac,client,connection}` (router RX <- client upload)
+  - `gohome_unifi_client_uptime_seconds{site,mac,client,connection}`
+  - `gohome_unifi_client_anomalies{site,mac,client,connection}`
+  - `gohome_unifi_client_wired_speed_megabits_per_second{site,mac,client,port}`
+  - `gohome_unifi_client_wifi_signal_dbm{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_snr_db{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_tx_rate_megabits_per_second{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_rx_rate_megabits_per_second{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_tx_retries_percent{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_tx_attempts_total{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_nss{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_tx_mcs{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_channel_width_megahertz{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_satisfaction_percent{site,mac,client,band,ssid}`
 - Scraper health:
   - `gohome_unifi_scrape_success`
   - `gohome_unifi_last_success_timestamp_seconds`
