@@ -94,8 +94,9 @@ Orthogonal infrastructure and per-device metrics (zero domains, URLs, destinatio
   - `gohome_unifi_client_wifi_tx_mcs{site,mac,client,band,ssid}`
   - `gohome_unifi_client_wifi_channel_width_megahertz{site,mac,client,band,ssid}`
   - `gohome_unifi_client_wifi_satisfaction_percent{site,mac,client,band,ssid}`
-  - `gohome_unifi_client_wan_download_bytes_5m{site,mac,client,connection}` (settled 5-minute UTC WAN download bytes stamped at bucket close; app/category fields discarded during decode)
-  - `gohome_unifi_client_wan_upload_bytes_5m{site,mac,client,connection}` (settled 5-minute UTC WAN upload bytes stamped at bucket close; app/category fields discarded during decode)
+  - `gohome_unifi_client_wan_download_bytes_total{site,mac,client,connection}` (live download bytes since collection began)
+  - `gohome_unifi_client_wan_upload_bytes_total{site,mac,client,connection}` (live upload bytes since collection began)
+  - Use the same rate window as for total client traffic. UniFi updates the current five-minute interval in place. The collector adds only increases, rechecks the previous interval for late bytes and starts from zero on restart. App and category fields are discarded during decoding.
 - Scraper health:
   - `gohome_unifi_scrape_success`
   - `gohome_unifi_last_success_timestamp_seconds`

@@ -13,6 +13,7 @@ type MetricsCollector struct {
 	client *Client
 
 	mu          sync.Mutex
+	traffic     clientTrafficCounters
 	scrapeOK    prometheus.Gauge
 	lastSuccess prometheus.Gauge
 
@@ -91,8 +92,8 @@ type MetricsCollector struct {
 	clientWifiMCSDesc       *prometheus.Desc
 	clientWifiWidthDesc     *prometheus.Desc
 	clientWifiSatisfyDesc   *prometheus.Desc
-	clientWanDown5mDesc     *prometheus.Desc
-	clientWanUp5mDesc       *prometheus.Desc
+	clientWanDownDesc       *prometheus.Desc
+	clientWanUpDesc         *prometheus.Desc
 }
 
 // NewMetricsCollector creates a UniFi Prometheus collector backed by client.
@@ -456,14 +457,14 @@ func NewMetricsCollector(client *Client) *MetricsCollector {
 			"UniFi wireless experience score for a connected client (percent)",
 			clientWifiLabels, nil,
 		),
-		clientWanDown5mDesc: prometheus.NewDesc(
-			"gohome_unifi_client_wan_download_bytes_5m",
-			"Internet (WAN) bytes downloaded by a client during a settled 5-minute UTC interval (stamped at bucket close)",
+		clientWanDownDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wan_download_bytes_total",
+			"Internet (WAN) bytes downloaded by a client since collection began",
 			clientBaseLabels, nil,
 		),
-		clientWanUp5mDesc: prometheus.NewDesc(
-			"gohome_unifi_client_wan_upload_bytes_5m",
-			"Internet (WAN) bytes uploaded by a client during a settled 5-minute UTC interval (stamped at bucket close)",
+		clientWanUpDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wan_upload_bytes_total",
+			"Internet (WAN) bytes uploaded by a client since collection began",
 			clientBaseLabels, nil,
 		),
 	}
@@ -490,7 +491,7 @@ func (c *MetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 		c.clientUptimeDesc, c.clientAnomaliesDesc, c.clientWiredSpeedDesc,
 		c.clientWifiSignalDesc, c.clientWifiSNRDesc, c.clientWifiTxRateDesc, c.clientWifiRxRateDesc,
 		c.clientWifiRetriesDesc, c.clientWifiTxRetriesDesc, c.clientWifiAttDesc, c.clientWifiNSSDesc, c.clientWifiMCSDesc,
-		c.clientWifiWidthDesc, c.clientWifiSatisfyDesc, c.clientWanDown5mDesc, c.clientWanUp5mDesc,
+		c.clientWifiWidthDesc, c.clientWifiSatisfyDesc, c.clientWanDownDesc, c.clientWanUpDesc,
 	}
 	for _, d := range descs {
 		ch <- d
@@ -781,31 +782,7 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 
-	// Settled 5-minute per-device WAN (internet) byte buckets, stamped at bucket close.
-	if bucket := summary.WanTrafficBucket; bucket != nil && !bucket.BucketEnd.IsZero() {
-		seenWanClients := make(map[string]struct{}, len(bucket.Clients))
-		for _, cli := range bucket.Clients {
-			if cli.MAC == "" {
-				continue
-			}
-			if _, exists := seenWanClients[cli.MAC]; exists {
-				continue
-			}
-			seenWanClients[cli.MAC] = struct{}{}
-			conn := "wifi"
-			if cli.IsWired {
-				conn = "wired"
-			}
-			ch <- prometheus.NewMetricWithTimestamp(
-				bucket.BucketEnd,
-				prometheus.MustNewConstMetric(c.clientWanDown5mDesc, prometheus.GaugeValue, float64(cli.DownloadBytes), site, cli.MAC, cli.Name, conn),
-			)
-			ch <- prometheus.NewMetricWithTimestamp(
-				bucket.BucketEnd,
-				prometheus.MustNewConstMetric(c.clientWanUp5mDesc, prometheus.GaugeValue, float64(cli.UploadBytes), site, cli.MAC, cli.Name, conn),
-			)
-		}
-	}
+	c.collectClientWAN(ctx, summary, ch)
 }
 
 func boolFloat(v bool) float64 {

@@ -108,22 +108,6 @@ type NetworkClientTelemetry struct {
 	Anomalies              *uint64
 }
 
-// ClientWanTrafficEntry holds one device's total WAN (internet) bytes for one settled 5-minute window.
-type ClientWanTrafficEntry struct {
-	MAC           string
-	Name          string
-	IsWired       bool
-	DownloadBytes uint64
-	UploadBytes   uint64
-}
-
-// ClientWanTrafficBucket holds one settled 5-minute UTC-aligned interval of per-device WAN bytes.
-type ClientWanTrafficBucket struct {
-	BucketStart time.Time
-	BucketEnd   time.Time
-	Clients     []ClientWanTrafficEntry
-}
-
 // WanSpeedtestSample holds one WAN speedtest measurement reported by the controller.
 type WanSpeedtestSample struct {
 	RunAt                    time.Time
@@ -186,7 +170,6 @@ type SiteSummary struct {
 	WifiVaps          []WifiVapTelemetry
 	WifiBandSummaries []WifiBandClientSummary
 	Clients           []NetworkClientTelemetry
-	WanTrafficBucket  *ClientWanTrafficBucket
 	Wan               *WanTelemetry
 	Devices           []NetworkDevice
 	ObservedAt        time.Time

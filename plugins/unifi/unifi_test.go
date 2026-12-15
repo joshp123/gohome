@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -106,7 +107,21 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 			]}`))
 			return
 		case "/proxy/network/v2/api/site/default/traffic":
-			trafficHits.Add(1)
+			hit := trafficHits.Add(1)
+			start := r.URL.Query().Get("start")
+			switch start {
+			case "1797225000000":
+				if hit > 1 {
+					// One last update to the closed window, then a repeat.
+					_, _ = w.Write([]byte(`{"client_usage_by_app":[{"client":{"mac":"00:11:22:33:44:01"},"usage_by_app":[{"bytes_received":17000,"bytes_transmitted":6000}]}]}`))
+					return
+				}
+			case "1797225300000":
+				_, _ = fmt.Fprintf(w, `{"client_usage_by_app":[{"client":{"mac":"00:11:22:33:44:01"},"usage_by_app":[{"bytes_received":%d,"bytes_transmitted":200}]}]}`, hit*100)
+				return
+			default:
+				t.Errorf("unexpected traffic request %s", r.URL)
+			}
 			_, _ = w.Write([]byte(`{"client_usage_by_app":[
 				{"client":{"mac":"00:11:22:33:44:01","name":"fsociety-nas","is_wired":true},"usage_by_app":[
 					{"application":1,"category":1,"bytes_received":12000,"bytes_transmitted":4000},
@@ -181,12 +196,6 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 	if summary.Clients[1].TxRetries == nil || *summary.Clients[1].TxRetries != 12 || summary.Clients[2].TxRetries == nil || *summary.Clients[2].TxRetries != 95 {
 		t.Fatalf("expected raw tx_retries merged from stat/sta, got %+v / %+v", summary.Clients[1].TxRetries, summary.Clients[2].TxRetries)
 	}
-	if summary.WanTrafficBucket == nil || summary.WanTrafficBucket.BucketEnd.Unix() != 1797225000 {
-		t.Fatalf("expected settled 5m WAN bucket ending at 1797225000, got %+v", summary.WanTrafficBucket)
-	}
-	if len(summary.WanTrafficBucket.Clients) != 3 || summary.WanTrafficBucket.Clients[0].DownloadBytes != 15000 || summary.WanTrafficBucket.Clients[0].UploadBytes != 5000 || summary.WanTrafficBucket.Clients[1].DownloadBytes != 0 {
-		t.Fatalf("unexpected WAN bucket aggregation/zero-seeding: %+v", summary.WanTrafficBucket.Clients)
-	}
 	if len(summary.Devices) != 1 || len(summary.Devices[0].Temperatures) != 2 {
 		t.Fatalf("expected 2 hardware temperatures, got %+v", summary.Devices)
 	}
@@ -225,15 +234,55 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 		"gohome_unifi_client_wifi_nss",
 		"gohome_unifi_client_wifi_tx_mcs",
 		"gohome_unifi_client_wifi_satisfaction_percent",
-		"gohome_unifi_client_wan_download_bytes_5m",
-		"gohome_unifi_client_wan_upload_bytes_5m",
+		"gohome_unifi_client_wan_download_bytes_total",
+		"gohome_unifi_client_wan_upload_bytes_total",
 	} {
 		if !found[want] {
 			t.Errorf("missing expected metric %q", want)
 		}
 	}
 	if trafficHits.Load() != 1 {
-		t.Fatalf("expected cached settled 5m WAN bucket (1 fetch across 2 scrapes), got %d", trafficHits.Load())
+		t.Fatalf("expected only the metrics collector to read client internet usage, got %d", trafficHits.Load())
+	}
+
+	// Read across a window boundary, including the late revision only once.
+	for _, step := range []struct {
+		at       int64
+		down, up float64
+	}{
+		{1797225305, 2300, 1200},
+		{1797225335, 2500, 1200},
+		{1797225365, 2700, 1200},
+		{1797225395, 2800, 1200},
+	} {
+		client.nowFunc = func() time.Time { return time.Unix(step.at, 0) }
+		samples, err := reg.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked := 0
+		for _, family := range samples {
+			var want float64
+			switch family.GetName() {
+			case "gohome_unifi_client_wan_download_bytes_total":
+				want = step.down
+			case "gohome_unifi_client_wan_upload_bytes_total":
+				want = step.up
+			default:
+				continue
+			}
+			checked++
+			var sum float64
+			for _, sample := range family.Metric {
+				sum += sample.GetCounter().GetValue()
+			}
+			if sum != want || len(family.Metric) != 3 {
+				t.Fatalf("%s at %d: got %v across %d clients, want %v across 3", family.GetName(), step.at, sum, len(family.Metric), want)
+			}
+		}
+		if checked != 2 {
+			t.Fatalf("missing WAN counters at %d", step.at)
+		}
 	}
 
 	// Verify speedtest backfill posts valid Prometheus import lines.
