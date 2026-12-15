@@ -99,12 +99,29 @@ type NetworkClientTelemetry struct {
 	TxRateMegabits         *float64
 	RxRateMegabits         *float64
 	TxRetriesPercent       *float64
+	TxRetries              *uint64
 	TxAttempts             *uint64
 	NSS                    *uint32
 	TxMCS                  *uint32
 	ChannelWidthMegahertz  *uint32
 	SatisfactionPercent    *float64
 	Anomalies              *uint64
+}
+
+// ClientWanTrafficEntry holds one device's total WAN (internet) bytes for one settled 5-minute window.
+type ClientWanTrafficEntry struct {
+	MAC           string
+	Name          string
+	IsWired       bool
+	DownloadBytes uint64
+	UploadBytes   uint64
+}
+
+// ClientWanTrafficBucket holds one settled 5-minute UTC-aligned interval of per-device WAN bytes.
+type ClientWanTrafficBucket struct {
+	BucketStart time.Time
+	BucketEnd   time.Time
+	Clients     []ClientWanTrafficEntry
 }
 
 // WanSpeedtestSample holds one WAN speedtest measurement reported by the controller.
@@ -169,6 +186,7 @@ type SiteSummary struct {
 	WifiVaps          []WifiVapTelemetry
 	WifiBandSummaries []WifiBandClientSummary
 	Clients           []NetworkClientTelemetry
+	WanTrafficBucket  *ClientWanTrafficBucket
 	Wan               *WanTelemetry
 	Devices           []NetworkDevice
 	ObservedAt        time.Time
@@ -375,6 +393,7 @@ type clientWireEntry struct {
 	TxRateKbps            *float64 `json:"tx_rate"`
 	RxRateKbps            *float64 `json:"rx_rate"`
 	WifiTxRetriesPercent  *float64 `json:"wifi_tx_retries_percentage"`
+	TxRetries             *uint64  `json:"tx_retries"`
 	WifiTxAttempts        *uint64  `json:"wifi_tx_attempts"`
 	MIMO                  string   `json:"mimo"`
 	NSS                   *uint32  `json:"nss"`
@@ -389,6 +408,24 @@ type clientWireEntry struct {
 	TxBytes               *uint64  `json:"tx_bytes"`
 	WiredRxBytes          *uint64  `json:"wired-rx_bytes"`
 	WiredTxBytes          *uint64  `json:"wired-tx_bytes"`
+}
+
+// trafficResponseWire decodes only client identity and aggregate byte counts from UniFi v2 traffic.
+// Application, category, and destination fields are intentionally absent so encoding/json discards them.
+type trafficResponseWire struct {
+	ClientUsageByApp []struct {
+		Client struct {
+			MAC      string `json:"mac"`
+			Name     string `json:"name"`
+			Hostname string `json:"hostname"`
+			OUI      string `json:"oui"`
+			IsWired  bool   `json:"is_wired"`
+		} `json:"client"`
+		UsageByApp []struct {
+			BytesReceived    uint64 `json:"bytes_received"`
+			BytesTransmitted uint64 `json:"bytes_transmitted"`
+		} `json:"usage_by_app"`
+	} `json:"client_usage_by_app"`
 }
 
 func parseMIMOStreams(mimo string, fallback *uint32) *uint32 {

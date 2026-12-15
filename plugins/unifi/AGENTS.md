@@ -88,11 +88,14 @@ Orthogonal infrastructure and per-device metrics (zero domains, URLs, destinatio
   - `gohome_unifi_client_wifi_tx_rate_megabits_per_second{site,mac,client,band,ssid}`
   - `gohome_unifi_client_wifi_rx_rate_megabits_per_second{site,mac,client,band,ssid}`
   - `gohome_unifi_client_wifi_tx_retries_percent{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wifi_tx_retries_total{site,mac,client,band,ssid}` (raw monotonic counter merged from `stat/sta`)
   - `gohome_unifi_client_wifi_tx_attempts_total{site,mac,client,band,ssid}`
   - `gohome_unifi_client_wifi_nss{site,mac,client,band,ssid}`
   - `gohome_unifi_client_wifi_tx_mcs{site,mac,client,band,ssid}`
   - `gohome_unifi_client_wifi_channel_width_megahertz{site,mac,client,band,ssid}`
   - `gohome_unifi_client_wifi_satisfaction_percent{site,mac,client,band,ssid}`
+  - `gohome_unifi_client_wan_download_bytes_5m{site,mac,client,connection}` (settled 5-minute UTC WAN download bytes stamped at bucket close; app/category fields discarded during decode)
+  - `gohome_unifi_client_wan_upload_bytes_5m{site,mac,client,connection}` (settled 5-minute UTC WAN upload bytes stamped at bucket close; app/category fields discarded during decode)
 - Scraper health:
   - `gohome_unifi_scrape_success`
   - `gohome_unifi_last_success_timestamp_seconds`

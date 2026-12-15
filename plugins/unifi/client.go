@@ -25,6 +25,9 @@ import (
 const (
 	unifiRequestTimeout    = 15 * time.Second
 	weakSignalThresholdDBM = -75.0
+	wanBucketSeconds       = 300
+	wanBucketSettleSeconds = 45
+	wanBucketMaxAge        = 10 * time.Minute
 )
 
 // ClientConfig holds authentication and TLS settings for a UniFi controller.
@@ -57,6 +60,10 @@ type Client struct {
 	sessionMu    sync.Mutex
 	sessionValid bool
 	csrfToken    string
+
+	wanBucketMu sync.Mutex
+	wanBucket   *ClientWanTrafficBucket
+	nowFunc     func() time.Time
 }
 
 // NewClient constructs a UniFi Network API client backed by either credentialsFile or apiKeyFile.
@@ -144,9 +151,13 @@ func (c *Client) Site() string {
 
 // FetchSiteSummary reads controller identity, orthogonal LAN/Wi-Fi/WAN metrics, and adopted device stats.
 func (c *Client) FetchSiteSummary(ctx context.Context) (SiteSummary, error) {
+	now := time.Now().UTC()
+	if c.nowFunc != nil {
+		now = c.nowFunc().UTC()
+	}
 	summary := SiteSummary{
 		Site:       c.site,
-		ObservedAt: time.Now().UTC(),
+		ObservedAt: now,
 	}
 
 	var sys systemResponse
@@ -169,12 +180,31 @@ func (c *Client) FetchSiteSummary(ctx context.Context) (SiteSummary, error) {
 	}
 
 	var clientEntries []clientWireEntry
-	if err := c.getJSON(ctx, v2SitePath+"/clients/active", &clientEntries); err != nil {
-		var clients clientEnvelope
-		if err2 := c.getJSON(ctx, sitePath+"/stat/sta", &clients); err2 != nil {
-			return SiteSummary{}, err2
+	var staEnvelope clientEnvelope
+	v2Err := c.getJSON(ctx, v2SitePath+"/clients/active", &clientEntries)
+	staErr := c.getJSON(ctx, sitePath+"/stat/sta", &staEnvelope)
+	if v2Err != nil {
+		if staErr != nil {
+			return SiteSummary{}, staErr
 		}
-		clientEntries = clients.Data
+		clientEntries = staEnvelope.Data
+	} else if staErr == nil {
+		// Enrich v2 active clients with raw monotonic tx_retries from stat/sta (omitted in v2).
+		txRetriesByMAC := make(map[string]*uint64, len(staEnvelope.Data))
+		for _, sta := range staEnvelope.Data {
+			mac := strings.ToLower(strings.TrimSpace(sta.MAC))
+			if mac != "" && sta.TxRetries != nil {
+				txRetriesByMAC[mac] = sta.TxRetries
+			}
+		}
+		for i := range clientEntries {
+			mac := strings.ToLower(strings.TrimSpace(clientEntries[i].MAC))
+			if clientEntries[i].TxRetries == nil {
+				if r, ok := txRetriesByMAC[mac]; ok {
+					clientEntries[i].TxRetries = r
+				}
+			}
+		}
 	}
 
 	// Best-effort enriched DHCP pool stats (Network v2); gracefully omitted if unavailable.
@@ -183,6 +213,7 @@ func (c *Client) FetchSiteSummary(ctx context.Context) (SiteSummary, error) {
 
 	populateClients(&summary, clientEntries)
 	populateDevicesAndInterfaces(&summary, devices.Data, health.Data, enrichedLAN)
+	summary.WanTrafficBucket = c.fetchSettledWanTrafficBucket(ctx, v2SitePath, summary.Clients, now)
 
 	return summary, nil
 }
@@ -310,6 +341,7 @@ func populateClients(summary *SiteSummary, clients []clientWireEntry) {
 			entry.TxRateMegabits = kbpsToMbps(sta.TxRateKbps)
 			entry.RxRateMegabits = kbpsToMbps(sta.RxRateKbps)
 			entry.TxRetriesPercent = nonNegativeFloat(sta.WifiTxRetriesPercent)
+			entry.TxRetries = sta.TxRetries
 			entry.TxAttempts = sta.WifiTxAttempts
 			entry.NSS = parseMIMOStreams(sta.MIMO, sta.NSS)
 			entry.TxMCS = firstUint32(sta.TxMCSIndex, sta.TxMCS)
@@ -362,6 +394,111 @@ func shortMACSuffix(mac string) string {
 		return ""
 	}
 	return parts[len(parts)-2] + ":" + parts[len(parts)-1]
+}
+
+// fetchSettledWanTrafficBucket reads the latest UTC-aligned 5-minute WAN traffic bucket per client
+// once it has settled (after wanBucketSettleSeconds), caching the completed bucket for 5 minutes.
+// Application and category fields are discarded during JSON decoding.
+func (c *Client) fetchSettledWanTrafficBucket(
+	ctx context.Context,
+	v2SitePath string,
+	activeClients []NetworkClientTelemetry,
+	now time.Time,
+) *ClientWanTrafficBucket {
+	settledUnix := now.Unix() - wanBucketSettleSeconds
+	if settledUnix < wanBucketSeconds {
+		return nil
+	}
+	bucketEndSec := (settledUnix / wanBucketSeconds) * wanBucketSeconds
+	bucketStartSec := bucketEndSec - wanBucketSeconds
+
+	c.wanBucketMu.Lock()
+	cached := c.wanBucket
+	c.wanBucketMu.Unlock()
+
+	if cached != nil && cached.BucketEnd.Unix() == bucketEndSec {
+		return cached
+	}
+
+	path := fmt.Sprintf("%s/traffic?start=%d&end=%d&includeUnidentified=true",
+		v2SitePath, bucketStartSec*1000, bucketEndSec*1000)
+	var resp trafficResponseWire
+	if err := c.getJSON(ctx, path, &resp); err != nil {
+		if cached != nil && now.Sub(cached.BucketEnd) <= wanBucketMaxAge {
+			return cached
+		}
+		return nil
+	}
+
+	byMAC := make(map[string]*ClientWanTrafficEntry, len(activeClients)+len(resp.ClientUsageByApp))
+	// Seed active clients at 0 so idle 5-minute buckets explicitly drop to zero.
+	for _, cli := range activeClients {
+		if cli.MAC == "" {
+			continue
+		}
+		byMAC[cli.MAC] = &ClientWanTrafficEntry{
+			MAC:     cli.MAC,
+			Name:    cli.Name,
+			IsWired: cli.IsWired,
+		}
+	}
+
+	for _, item := range resp.ClientUsageByApp {
+		mac := strings.ToLower(strings.TrimSpace(item.Client.MAC))
+		if mac == "" {
+			continue
+		}
+		var down, up uint64
+		for _, usage := range item.UsageByApp {
+			down += usage.BytesReceived
+			up += usage.BytesTransmitted
+		}
+		entry, exists := byMAC[mac]
+		if !exists {
+			name := resolveClientName(clientWireEntry{
+				Name:     item.Client.Name,
+				Hostname: item.Client.Hostname,
+				OUI:      item.Client.OUI,
+			}, mac)
+			entry = &ClientWanTrafficEntry{
+				MAC:     mac,
+				Name:    name,
+				IsWired: item.Client.IsWired,
+			}
+			byMAC[mac] = entry
+		}
+		entry.DownloadBytes += down
+		entry.UploadBytes += up
+	}
+
+	entries := make([]ClientWanTrafficEntry, 0, len(byMAC))
+	for _, entry := range byMAC {
+		entries = append(entries, *entry)
+	}
+	nameCounts := make(map[string]int, len(entries))
+	for _, e := range entries {
+		nameCounts[e.Name]++
+	}
+	for i := range entries {
+		if nameCounts[entries[i].Name] > 1 {
+			if suffix := shortMACSuffix(entries[i].MAC); suffix != "" && !strings.HasSuffix(strings.ToLower(entries[i].Name), suffix) {
+				entries[i].Name = entries[i].Name + " " + suffix
+			}
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].MAC < entries[j].MAC
+	})
+
+	bucket := &ClientWanTrafficBucket{
+		BucketStart: time.Unix(bucketStartSec, 0).UTC(),
+		BucketEnd:   time.Unix(bucketEndSec, 0).UTC(),
+		Clients:     entries,
+	}
+	c.wanBucketMu.Lock()
+	c.wanBucket = bucket
+	c.wanBucketMu.Unlock()
+	return bucket
 }
 
 func populateDevicesAndInterfaces(

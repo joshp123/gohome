@@ -82,14 +82,17 @@ type MetricsCollector struct {
 	clientWiredSpeedDesc  *prometheus.Desc
 	clientWifiSignalDesc  *prometheus.Desc
 	clientWifiSNRDesc     *prometheus.Desc
-	clientWifiTxRateDesc  *prometheus.Desc
-	clientWifiRxRateDesc  *prometheus.Desc
-	clientWifiRetriesDesc *prometheus.Desc
-	clientWifiAttDesc     *prometheus.Desc
-	clientWifiNSSDesc     *prometheus.Desc
-	clientWifiMCSDesc     *prometheus.Desc
-	clientWifiWidthDesc   *prometheus.Desc
-	clientWifiSatisfyDesc *prometheus.Desc
+	clientWifiTxRateDesc    *prometheus.Desc
+	clientWifiRxRateDesc    *prometheus.Desc
+	clientWifiRetriesDesc   *prometheus.Desc
+	clientWifiTxRetriesDesc *prometheus.Desc
+	clientWifiAttDesc       *prometheus.Desc
+	clientWifiNSSDesc       *prometheus.Desc
+	clientWifiMCSDesc       *prometheus.Desc
+	clientWifiWidthDesc     *prometheus.Desc
+	clientWifiSatisfyDesc   *prometheus.Desc
+	clientWanDown5mDesc     *prometheus.Desc
+	clientWanUp5mDesc       *prometheus.Desc
 }
 
 // NewMetricsCollector creates a UniFi Prometheus collector backed by client.
@@ -423,6 +426,11 @@ func NewMetricsCollector(client *Client) *MetricsCollector {
 			"Wireless client transmit retry percentage over the latest inform window",
 			clientWifiLabels, nil,
 		),
+		clientWifiTxRetriesDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wifi_tx_retries_total",
+			"Monotonic wireless transmit retries for a connected client",
+			clientWifiLabels, nil,
+		),
 		clientWifiAttDesc: prometheus.NewDesc(
 			"gohome_unifi_client_wifi_tx_attempts_total",
 			"Monotonic wireless transmit attempts for a connected client",
@@ -448,6 +456,16 @@ func NewMetricsCollector(client *Client) *MetricsCollector {
 			"UniFi wireless experience score for a connected client (percent)",
 			clientWifiLabels, nil,
 		),
+		clientWanDown5mDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wan_download_bytes_5m",
+			"Internet (WAN) bytes downloaded by a client during a settled 5-minute UTC interval (stamped at bucket close)",
+			clientBaseLabels, nil,
+		),
+		clientWanUp5mDesc: prometheus.NewDesc(
+			"gohome_unifi_client_wan_upload_bytes_5m",
+			"Internet (WAN) bytes uploaded by a client during a settled 5-minute UTC interval (stamped at bucket close)",
+			clientBaseLabels, nil,
+		),
 	}
 }
 
@@ -471,8 +489,8 @@ func (c *MetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 		c.clientConnectedDesc, c.clientDownBytesDesc, c.clientUpBytesDesc,
 		c.clientUptimeDesc, c.clientAnomaliesDesc, c.clientWiredSpeedDesc,
 		c.clientWifiSignalDesc, c.clientWifiSNRDesc, c.clientWifiTxRateDesc, c.clientWifiRxRateDesc,
-		c.clientWifiRetriesDesc, c.clientWifiAttDesc, c.clientWifiNSSDesc, c.clientWifiMCSDesc,
-		c.clientWifiWidthDesc, c.clientWifiSatisfyDesc,
+		c.clientWifiRetriesDesc, c.clientWifiTxRetriesDesc, c.clientWifiAttDesc, c.clientWifiNSSDesc, c.clientWifiMCSDesc,
+		c.clientWifiWidthDesc, c.clientWifiSatisfyDesc, c.clientWanDown5mDesc, c.clientWanUp5mDesc,
 	}
 	for _, d := range descs {
 		ch <- d
@@ -743,6 +761,9 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 		if cli.TxRetriesPercent != nil {
 			ch <- prometheus.MustNewConstMetric(c.clientWifiRetriesDesc, prometheus.GaugeValue, *cli.TxRetriesPercent, site, cli.MAC, cli.Name, cli.Band, cli.SSID)
 		}
+		if cli.TxRetries != nil {
+			ch <- prometheus.MustNewConstMetric(c.clientWifiTxRetriesDesc, prometheus.CounterValue, float64(*cli.TxRetries), site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
 		if cli.TxAttempts != nil {
 			ch <- prometheus.MustNewConstMetric(c.clientWifiAttDesc, prometheus.CounterValue, float64(*cli.TxAttempts), site, cli.MAC, cli.Name, cli.Band, cli.SSID)
 		}
@@ -757,6 +778,32 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		if cli.SatisfactionPercent != nil {
 			ch <- prometheus.MustNewConstMetric(c.clientWifiSatisfyDesc, prometheus.GaugeValue, *cli.SatisfactionPercent, site, cli.MAC, cli.Name, cli.Band, cli.SSID)
+		}
+	}
+
+	// Settled 5-minute per-device WAN (internet) byte buckets, stamped at bucket close.
+	if bucket := summary.WanTrafficBucket; bucket != nil && !bucket.BucketEnd.IsZero() {
+		seenWanClients := make(map[string]struct{}, len(bucket.Clients))
+		for _, cli := range bucket.Clients {
+			if cli.MAC == "" {
+				continue
+			}
+			if _, exists := seenWanClients[cli.MAC]; exists {
+				continue
+			}
+			seenWanClients[cli.MAC] = struct{}{}
+			conn := "wifi"
+			if cli.IsWired {
+				conn = "wired"
+			}
+			ch <- prometheus.NewMetricWithTimestamp(
+				bucket.BucketEnd,
+				prometheus.MustNewConstMetric(c.clientWanDown5mDesc, prometheus.GaugeValue, float64(cli.DownloadBytes), site, cli.MAC, cli.Name, conn),
+			)
+			ch <- prometheus.NewMetricWithTimestamp(
+				bucket.BucketEnd,
+				prometheus.MustNewConstMetric(c.clientWanUp5mDesc, prometheus.GaugeValue, float64(cli.UploadBytes), site, cli.MAC, cli.Name, conn),
+			)
 		}
 	}
 }

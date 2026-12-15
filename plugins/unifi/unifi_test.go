@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -29,6 +30,7 @@ func writeTempSecret(t *testing.T, content string) string {
 func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 	var loginCount atomic.Int32
 	var expiredOnce atomic.Bool
+	var trafficHits atomic.Int32
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -99,8 +101,17 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 		case "/proxy/network/api/s/default/stat/sta":
 			_, _ = w.Write([]byte(`{"data":[
 				{"mac":"00:11:22:33:44:01","name":"fsociety-nas","is_wired":true,"sw_port":2,"wired_rate_mbps":1000,"wired-rx_bytes":10000,"wired-tx_bytes":40000},
-				{"mac":"00:11:22:33:44:02","hostname":"Workstation","is_wired":false,"radio":"na","essid":"Example5G","signal":-60,"rssi":36,"tx_rate":866000,"rx_rate":780000,"anomalies":0},
-				{"mac":"00:11:22:33:44:03","hostname":"Workstation","is_wired":false,"radio":"na","essid":"Example5G","signal":-80,"rssi":16,"tx_rate":234000,"rx_rate":292000,"anomalies":2}
+				{"mac":"00:11:22:33:44:02","hostname":"Workstation","is_wired":false,"radio":"na","essid":"Example5G","signal":-60,"rssi":36,"tx_rate":866000,"rx_rate":780000,"tx_retries":12,"anomalies":0},
+				{"mac":"00:11:22:33:44:03","hostname":"Workstation","is_wired":false,"radio":"na","essid":"Example5G","signal":-80,"rssi":16,"tx_rate":234000,"rx_rate":292000,"tx_retries":95,"anomalies":2}
+			]}`))
+			return
+		case "/proxy/network/v2/api/site/default/traffic":
+			trafficHits.Add(1)
+			_, _ = w.Write([]byte(`{"client_usage_by_app":[
+				{"client":{"mac":"00:11:22:33:44:01","name":"fsociety-nas","is_wired":true},"usage_by_app":[
+					{"application":1,"category":1,"bytes_received":12000,"bytes_transmitted":4000},
+					{"application":2,"category":3,"bytes_received":3000,"bytes_transmitted":1000}
+				]}
 			]}`))
 			return
 		case "/proxy/network/v2/api/site/default/lan/enriched-configuration":
@@ -128,6 +139,7 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}
+	client.nowFunc = func() time.Time { return time.Unix(1797225050, 0).UTC() }
 
 	summary, err := client.FetchSiteSummary(context.Background())
 	if err != nil {
@@ -166,6 +178,15 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 	if summary.Clients[1].TxRateMegabits == nil || *summary.Clients[1].TxRateMegabits != 866.0 || summary.Clients[1].NSS == nil || *summary.Clients[1].NSS != 2 {
 		t.Fatalf("unexpected wireless PHY parsing: %+v", summary.Clients[1])
 	}
+	if summary.Clients[1].TxRetries == nil || *summary.Clients[1].TxRetries != 12 || summary.Clients[2].TxRetries == nil || *summary.Clients[2].TxRetries != 95 {
+		t.Fatalf("expected raw tx_retries merged from stat/sta, got %+v / %+v", summary.Clients[1].TxRetries, summary.Clients[2].TxRetries)
+	}
+	if summary.WanTrafficBucket == nil || summary.WanTrafficBucket.BucketEnd.Unix() != 1797225000 {
+		t.Fatalf("expected settled 5m WAN bucket ending at 1797225000, got %+v", summary.WanTrafficBucket)
+	}
+	if len(summary.WanTrafficBucket.Clients) != 3 || summary.WanTrafficBucket.Clients[0].DownloadBytes != 15000 || summary.WanTrafficBucket.Clients[0].UploadBytes != 5000 || summary.WanTrafficBucket.Clients[1].DownloadBytes != 0 {
+		t.Fatalf("unexpected WAN bucket aggregation/zero-seeding: %+v", summary.WanTrafficBucket.Clients)
+	}
 	if len(summary.Devices) != 1 || len(summary.Devices[0].Temperatures) != 2 {
 		t.Fatalf("expected 2 hardware temperatures, got %+v", summary.Devices)
 	}
@@ -200,13 +221,19 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 		"gohome_unifi_client_wifi_signal_dbm",
 		"gohome_unifi_client_wifi_tx_rate_megabits_per_second",
 		"gohome_unifi_client_wifi_tx_retries_percent",
+		"gohome_unifi_client_wifi_tx_retries_total",
 		"gohome_unifi_client_wifi_nss",
 		"gohome_unifi_client_wifi_tx_mcs",
 		"gohome_unifi_client_wifi_satisfaction_percent",
+		"gohome_unifi_client_wan_download_bytes_5m",
+		"gohome_unifi_client_wan_upload_bytes_5m",
 	} {
 		if !found[want] {
 			t.Errorf("missing expected metric %q", want)
 		}
+	}
+	if trafficHits.Load() != 1 {
+		t.Fatalf("expected cached settled 5m WAN bucket (1 fetch across 2 scrapes), got %d", trafficHits.Load())
 	}
 
 	// Verify speedtest backfill posts valid Prometheus import lines.
