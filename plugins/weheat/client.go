@@ -30,7 +30,7 @@ func NewClient(decl oauth.Declaration, oauthCfg *configv1.OAuthConfig) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	return &Client{baseURL: apiBaseURL, httpClient: manager.HTTPClient(&http.Client{})}, nil
+	return &Client{baseURL: apiBaseURL, httpClient: manager.HTTPClient(nil)}, nil
 }
 
 func (c *Client) ListHeatPumps(ctx context.Context, state *int32) ([]weheatapi.ReadAllHeatPump, error) {

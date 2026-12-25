@@ -21,7 +21,10 @@ func (e RateLimitError) Error() string {
 
 // WrapHTTP returns a copy of base that waits out the provider's Retry-After and reports its limits as metrics.
 func WrapHTTP(provider string, base *http.Client) *http.Client {
-	client := *base
+	var client http.Client
+	if base != nil {
+		client = *base
+	}
 	transport := client.Transport
 	if transport == nil {
 		transport = http.DefaultTransport

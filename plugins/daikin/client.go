@@ -59,7 +59,7 @@ func NewClient(bootstrapFile string, decl oauth.Declaration, oauthCfg *configv1.
 	}
 	return &Client{
 		baseURL:    apiBaseURL,
-		httpClient: manager.HTTPClient(rate.WrapHTTP("daikin", &http.Client{Timeout: 15 * time.Second})),
+		httpClient: manager.HTTPClient(rate.WrapHTTP("daikin", nil)),
 	}, nil
 }
 

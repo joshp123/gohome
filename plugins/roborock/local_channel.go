@@ -184,7 +184,10 @@ func (c *LocalChannel) Publish(ctx context.Context, msg RoborockMessage) error {
 	if err != nil {
 		return err
 	}
-	deadline, _ := ctx.Deadline()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(localTimeout)
+	}
 	if err := conn.SetWriteDeadline(deadline); err != nil {
 		return err
 	}

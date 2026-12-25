@@ -136,10 +136,19 @@ func (m *Manager) currentAccessToken() (string, error) {
 	return "", fmt.Errorf("oauth token unavailable")
 }
 
-// HTTPClient returns a copy of base that signs each request with the current token. When the provider
-// refuses one, the caller gets the 401 and a refresh starts.
+const defaultHTTPTimeout = 15 * time.Second
+
+// HTTPClient returns a copy of base that signs each request with the current token. When base is nil
+// or has no timeout, defaultHTTPTimeout applies. When the provider refuses a token, the caller gets
+// the 401 and a refresh starts.
 func (m *Manager) HTTPClient(base *http.Client) *http.Client {
-	client := *base
+	var client http.Client
+	if base != nil {
+		client = *base
+	}
+	if client.Timeout == 0 {
+		client.Timeout = defaultHTTPTimeout
+	}
 	transport := client.Transport
 	if transport == nil {
 		transport = http.DefaultTransport

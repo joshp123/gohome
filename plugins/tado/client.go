@@ -47,7 +47,7 @@ func NewClient(cfg *tadov1.TadoConfig, decl oauth.Declaration, oauthCfg *configv
 func newClient(baseURL string, manager *oauth.Manager, homeID *int) *Client {
 	return &Client{
 		baseURL:    baseURL,
-		httpClient: manager.HTTPClient(&http.Client{Timeout: 15 * time.Second}),
+		httpClient: manager.HTTPClient(nil),
 		homeID:     homeID,
 	}
 }

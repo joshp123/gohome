@@ -79,3 +79,16 @@ func TestRefusedTokenIsReplacedAfterTheRequestEnds(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestHTTPClientAppliesDefaultTimeout(t *testing.T) {
+	m := &Manager{}
+	if got := m.HTTPClient(nil).Timeout; got != defaultHTTPTimeout {
+		t.Fatalf("nil base timeout = %v, want %v", got, defaultHTTPTimeout)
+	}
+	if got := m.HTTPClient(&http.Client{}).Timeout; got != defaultHTTPTimeout {
+		t.Fatalf("zero base timeout = %v, want %v", got, defaultHTTPTimeout)
+	}
+	if got := m.HTTPClient(&http.Client{Timeout: 5 * time.Second}).Timeout; got != 5*time.Second {
+		t.Fatalf("explicit base timeout = %v, want 5s", got)
+	}
+}
