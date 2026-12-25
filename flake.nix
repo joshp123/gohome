@@ -16,21 +16,6 @@
           buildTags = [ "gohome_plugin_tado" ];
           buildCommit = self.rev or "dirty";
         };
-
-        devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            go
-            gopls
-            golangci-lint
-            buf
-            delve
-            protobuf
-            protoc-gen-go
-            protoc-gen-go-grpc
-            grpcurl
-            opentofu
-          ];
-        };
       }
     ) // {
       openclawPlugin = system: {

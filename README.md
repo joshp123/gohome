@@ -154,11 +154,9 @@ When enabling `tado`, `daikin`, or `weheat`, also configure `services.gohome.oau
 
 ## Development
 
-Enter the development shell with Nix or devenv:
+Enter the development shell with devenv:
 
 ```bash
-nix develop
-# or
 devenv shell
 ```
 

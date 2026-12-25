@@ -555,7 +555,7 @@ func buildLogFields() []logField {
 			metricName: metricName,
 			index:      i,
 			kind:       field.Type.Kind(),
-			isPtr:      field.Type.Kind() == reflect.Ptr,
+			isPtr:      field.Type.Kind() == reflect.Pointer,
 		})
 	}
 	return fields
@@ -573,7 +573,7 @@ func buildEnergyLogFields() []energyLogField {
 		if jsonTag == "interval" || jsonTag == "timeBucket" {
 			continue
 		}
-		if field.Type.Kind() != reflect.Ptr && field.Type.Kind() != reflect.Int &&
+		if field.Type.Kind() != reflect.Pointer && field.Type.Kind() != reflect.Int &&
 			field.Type.Kind() != reflect.Int64 && field.Type.Kind() != reflect.Int32 &&
 			field.Type.Kind() != reflect.Float64 && field.Type.Kind() != reflect.Float32 &&
 			field.Type.Kind() != reflect.Bool {
@@ -585,7 +585,7 @@ func buildEnergyLogFields() []energyLogField {
 			metricName: metricName,
 			index:      i,
 			kind:       field.Type.Kind(),
-			isPtr:      field.Type.Kind() == reflect.Ptr,
+			isPtr:      field.Type.Kind() == reflect.Pointer,
 		})
 	}
 	return fields

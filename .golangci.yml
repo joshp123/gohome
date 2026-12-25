@@ -3,6 +3,23 @@ version: "2"
 run:
   timeout: 5m
   tests: true
+  # internal/plugins/<name>.go compiles only with its plugin's tag.
+  build-tags:
+    - gohome_plugin_airgradient
+    - gohome_plugin_brother
+    - gohome_plugin_casambi
+    - gohome_plugin_daikin
+    - gohome_plugin_growatt
+    - gohome_plugin_hikvision
+    - gohome_plugin_internet
+    - gohome_plugin_lgtv
+    - gohome_plugin_p1_homewizard
+    - gohome_plugin_roborock
+    - gohome_plugin_shelly
+    - gohome_plugin_sonos
+    - gohome_plugin_tado
+    - gohome_plugin_unifi
+    - gohome_plugin_weheat
 
 linters:
   default: none
