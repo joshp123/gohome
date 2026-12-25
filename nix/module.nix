@@ -768,24 +768,8 @@ in
         message = "services.gohome.remotePlugins lists plugins that also run here: ${concatStringsSep ", " (intersectLists enabledPlugins (attrNames cfg.remotePlugins))}";
       }
       {
-        assertion = cfg.plugins.tado == null || cfg.plugins.tado.bootstrapFile != null;
-        message = "services.gohome.plugins.tado.bootstrapFile is required when tado is enabled";
-      }
-      {
-        assertion = cfg.plugins.daikin == null || cfg.plugins.daikin.bootstrapFile != null;
-        message = "services.gohome.plugins.daikin.bootstrapFile is required when daikin is enabled";
-      }
-      {
-        assertion = cfg.plugins.growatt == null || cfg.plugins.growatt.tokenFile != null;
-        message = "services.gohome.plugins.growatt.tokenFile is required when growatt is enabled";
-      }
-      {
         assertion = cfg.plugins.shelly == null || cfg.plugins.shelly.covers != { };
         message = "services.gohome.plugins.shelly.covers must list at least one cover";
-      }
-      {
-        assertion = cfg.plugins.roborock == null || cfg.plugins.roborock.bootstrapFile != null;
-        message = "services.gohome.plugins.roborock.bootstrapFile is required when roborock is enabled";
       }
       {
         assertion = cfg.plugins.unifi == null || cfg.plugins.unifi.apiKeyFile != null || cfg.plugins.unifi.credentialsFile != null;
@@ -830,7 +814,6 @@ in
         ExecStart = "${gohomePkg}/bin/gohome";
         Restart = "on-failure";
         ExecStartPre = secretChecks;
-        RequiresMountsFor = [ "/run/agenix" ];
       };
     };
 
