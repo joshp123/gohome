@@ -5,7 +5,6 @@ import (
 
 	"github.com/joshp123/gohome/internal/core"
 	"github.com/joshp123/gohome/internal/oauth"
-	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 	growattv1 "github.com/joshp123/gohome/proto/gen/plugins/growatt/v1"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
@@ -22,7 +21,7 @@ type Plugin struct {
 }
 
 // NewPlugin constructs a Growatt plugin from config.
-func NewPlugin(cfg *growattv1.GrowattConfig, _ *configv1.OAuthConfig) (Plugin, bool) {
+func NewPlugin(cfg *growattv1.GrowattConfig) (Plugin, bool) {
 	if cfg == nil {
 		return Plugin{}, false
 	}

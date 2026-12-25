@@ -117,7 +117,7 @@ func TestClientFlow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	client.oauth.StartWithInterval(ctx, time.Hour)
+	client.oauth.Start(ctx)
 
 	homeID, err := client.HomeID(ctx)
 	if err != nil {

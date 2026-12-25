@@ -10,6 +10,6 @@ import (
 
 func init() {
 	Register(func(cfg *configv1.Config) (core.Plugin, bool) {
-		return airgradient.NewPlugin(cfg.GetAirgradient(), cfg.GetOauth())
+		return airgradient.NewPlugin(cfg.GetAirgradient())
 	})
 }

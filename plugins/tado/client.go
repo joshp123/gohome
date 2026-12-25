@@ -42,7 +42,7 @@ func NewClient(cfg Config, decl oauth.Declaration, oauthCfg *configv1.OAuthConfi
 	if err != nil {
 		return nil, err
 	}
-	client.oauth.StartWithInterval(context.Background(), oauth.RefreshInterval(oauthCfg))
+	client.oauth.Start(context.Background())
 	return client, nil
 }
 

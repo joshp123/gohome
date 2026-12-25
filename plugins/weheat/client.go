@@ -44,7 +44,7 @@ func NewClient(cfg Config, bootstrap oauth.Bootstrap, decl oauth.Declaration, oa
 	if err != nil {
 		return nil, err
 	}
-	manager.StartWithInterval(context.Background(), oauth.RefreshInterval(oauthCfg))
+	manager.Start(context.Background())
 
 	base, err := url.Parse(cfg.BaseURL)
 	if err != nil {

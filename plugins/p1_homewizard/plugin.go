@@ -5,7 +5,6 @@ import (
 
 	"github.com/joshp123/gohome/internal/core"
 	"github.com/joshp123/gohome/internal/oauth"
-	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 	p1v1 "github.com/joshp123/gohome/proto/gen/plugins/p1_homewizard/v1"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
@@ -23,7 +22,7 @@ type Plugin struct {
 }
 
 // NewPlugin constructs a P1 Homewizard plugin from config.
-func NewPlugin(cfg *p1v1.P1HomewizardConfig, _ *configv1.OAuthConfig) (Plugin, bool) {
+func NewPlugin(cfg *p1v1.P1HomewizardConfig) (Plugin, bool) {
 	if cfg == nil {
 		return Plugin{}, false
 	}

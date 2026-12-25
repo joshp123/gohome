@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/joshp123/gohome/internal/oauth"
 	"github.com/prometheus/client_golang/prometheus"
@@ -72,7 +71,7 @@ func TestCollectorExportsExistingResponsesWithoutExtraCalls(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client.oauth.StartWithInterval(ctx, time.Hour)
+	client.oauth.Start(ctx)
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(NewMetricsCollector(client))
 	for _, stage := range []string{"complete", "active", "missing", "failed", "complete"} {

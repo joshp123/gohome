@@ -11,9 +11,9 @@ import (
 	"path"
 	"strings"
 
+	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
-	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 )
 
 var ErrBlobNotFound = errors.New("oauth blob not found")

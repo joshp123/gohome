@@ -10,6 +10,6 @@ import (
 
 func init() {
 	Register(func(cfg *configv1.Config) (core.Plugin, bool) {
-		return roborock.NewPlugin(cfg.GetRoborock(), cfg.GetOauth())
+		return roborock.NewPlugin(cfg.GetRoborock())
 	})
 }

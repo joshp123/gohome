@@ -5,7 +5,6 @@ import (
 
 	"github.com/joshp123/gohome/internal/core"
 	"github.com/joshp123/gohome/internal/oauth"
-	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 	airgradientv1 "github.com/joshp123/gohome/proto/gen/plugins/airgradient/v1"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
@@ -22,7 +21,7 @@ type Plugin struct {
 }
 
 // NewPlugin constructs an AirGradient plugin from config.
-func NewPlugin(cfg *airgradientv1.AirgradientConfig, _ *configv1.OAuthConfig) (Plugin, bool) {
+func NewPlugin(cfg *airgradientv1.AirgradientConfig) (Plugin, bool) {
 	if cfg == nil {
 		return Plugin{}, false
 	}

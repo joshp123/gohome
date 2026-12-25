@@ -6,7 +6,6 @@ import (
 
 	"github.com/joshp123/gohome/internal/core"
 	"github.com/joshp123/gohome/internal/oauth"
-	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 	hikvisionv1 "github.com/joshp123/gohome/proto/gen/plugins/hikvision/v1"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
@@ -28,7 +27,7 @@ type Plugin struct {
 
 // NewPlugin builds the plugin and starts reading the camera's event stream,
 // and its alarm log too when alarm log polling is enabled.
-func NewPlugin(cfg *hikvisionv1.HikvisionConfig, _ *configv1.OAuthConfig) (Plugin, bool) {
+func NewPlugin(cfg *hikvisionv1.HikvisionConfig) (Plugin, bool) {
 	if cfg == nil {
 		return Plugin{}, false
 	}

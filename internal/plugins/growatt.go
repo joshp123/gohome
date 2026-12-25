@@ -10,6 +10,6 @@ import (
 
 func init() {
 	Register(func(cfg *configv1.Config) (core.Plugin, bool) {
-		return growatt.NewPlugin(cfg.GetGrowatt(), cfg.GetOauth())
+		return growatt.NewPlugin(cfg.GetGrowatt())
 	})
 }

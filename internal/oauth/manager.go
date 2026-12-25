@@ -17,6 +17,8 @@ import (
 	"golang.org/x/oauth2"
 )
 
+const refreshInterval = 10 * time.Minute
+
 var ErrScopeMismatch = errors.New("oauth scope mismatch")
 
 // Manager manages OAuth refresh tokens and access token caching.
@@ -100,23 +102,13 @@ func NewManagerFromBootstrap(decl Declaration, bootstrap Bootstrap, blobStore Bl
 	return m, nil
 }
 
+// Start refreshes the token now and keeps it fresh until ctx ends.
 func (m *Manager) Start(ctx context.Context) {
-	m.StartWithInterval(ctx, DefaultRefreshInterval)
-}
-
-func (m *Manager) StartWithInterval(ctx context.Context, interval time.Duration) {
-	if interval <= 0 {
-		return
-	}
-	threshold := interval
-	if threshold < time.Minute {
-		threshold = time.Minute
-	}
-	m.refreshIfNeeded(ctx, threshold)
+	m.refreshIfNeeded(ctx)
 	go func() {
 		for {
 			m.mu.Lock()
-			delay := min(interval, time.Until(m.expiresAt)-time.Minute)
+			delay := min(refreshInterval, time.Until(m.expiresAt)-time.Minute)
 			m.mu.Unlock()
 			// Retry failed refreshes without spinning on an expired token.
 			delay = max(delay, 30*time.Second)
@@ -126,7 +118,7 @@ func (m *Manager) StartWithInterval(ctx context.Context, interval time.Duration)
 				timer.Stop()
 				return
 			case <-timer.C:
-				m.refreshIfNeeded(ctx, threshold)
+				m.refreshIfNeeded(ctx)
 			}
 		}
 	}()
@@ -163,9 +155,9 @@ func (m *Manager) TriggerRefresh(ctx context.Context) {
 	}()
 }
 
-func (m *Manager) refreshIfNeeded(ctx context.Context, threshold time.Duration) {
+func (m *Manager) refreshIfNeeded(ctx context.Context) {
 	m.mu.Lock()
-	need := m.accessToken == "" || time.Until(m.expiresAt) <= threshold
+	need := m.accessToken == "" || time.Until(m.expiresAt) <= refreshInterval
 	if !need || m.refreshInFlight {
 		m.mu.Unlock()
 		return

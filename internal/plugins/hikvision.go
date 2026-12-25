@@ -10,6 +10,6 @@ import (
 
 func init() {
 	Register(func(cfg *configv1.Config) (core.Plugin, bool) {
-		return hikvision.NewPlugin(cfg.GetHikvision(), cfg.GetOauth())
+		return hikvision.NewPlugin(cfg.GetHikvision())
 	})
 }

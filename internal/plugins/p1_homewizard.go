@@ -10,6 +10,6 @@ import (
 
 func init() {
 	Register(func(cfg *configv1.Config) (core.Plugin, bool) {
-		return p1_homewizard.NewPlugin(cfg.GetP1Homewizard(), cfg.GetOauth())
+		return p1_homewizard.NewPlugin(cfg.GetP1Homewizard())
 	})
 }
