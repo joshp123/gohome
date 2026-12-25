@@ -1,37 +1,36 @@
-# OAuth Ops Notes
+# OAuth operations
 
-## Refresh Tokens (Rotation)
-- Many providers rotate refresh tokens on use.
-- Always persist the rotated token immediately.
-- A revoked refresh token can coexist with a still-valid access token (services may look healthy until access expiry).
+Tado, Daikin and Weheat replace the refresh token each time it is used, so one running gohome owns
+it: it writes each new token to the plugin's state file and mirrors it to the blob store. Each
+plugin's `AGENTS.md` gives its sign-in command.
 
-## Credentials Files
-Use a **writable** state file for long-running services. JSON keys must be snake_case.
+## Signing in
+
+1. On the host, run `gohome oauth device --provider tado`, or `gohome oauth auth-code` for Daikin and
+   Weheat. With `--json`, the address to open is printed on stderr first, and the result on stdout
+   once the sign-in has finished.
+2. If you ran it as root, `chown gohome:gohome` the state file: gohome refuses one it does not own.
+3. Restart `gohome`. The running service keeps the old token in memory.
+
+A copy of the new state is kept in `/tmp/gohome-oauth-<provider>-<timestamp>.json`. If saving
+fails, retry with `gohome oauth persist --provider <id> --state <that file>`; `--cleanup` deletes the
+copy once it is saved. `--state-path` and `--skip-blob` keep a trial sign-in away from the live state.
+
+## State file
 
 ```json
 {
-  "provider": {
-    "client_id": "...",
-    "client_secret": "...",
-    "refresh_token": "...",
-    "scope": "..."
-  }
+  "schema_version": 1,
+  "client_id": "...",
+  "client_secret": "...",
+  "refresh_token": "...",
+  "scope": "..."
 }
 ```
 
-## Agent-friendly flow
-- `gohome oauth device --provider <id> --json` emits a machine-readable payload (verification URL + temp state path).
-- A temp state file is written under `/tmp/gohome-oauth-<provider>-<timestamp>.json` for recovery.
-- If persistence fails, rerun: `gohome oauth persist --provider <id> --state /tmp/...`.
-- Add `--cleanup` to delete the temp file after a successful persist.
-- Use `--persist-agenix` to write the bootstrap secret into your secrets repo.
-- Use `--state-path /tmp/...` when running locally to avoid writing `/var/lib/gohome`.
+The bootstrap file that seeds it has the same keys; only `client_id` is required.
 
-## Quick Validation (no secrets printed)
-```
-# MD5 of refresh token (CR/LF trimmed)
-tr -d '\r\n' < /path/to/refresh.txt | md5
+## When it breaks
 
-# Access token test (if you have one)
-curl -sS -H "Authorization: Bearer $ACCESS" https://api.example.com/endpoint | jq 'length'
-```
+A revoked refresh token can sit behind an access token that still works, so a source can look healthy
+until that expires. `gohome_oauth_token_valid` falls to 0 and gohome logs the refusal.

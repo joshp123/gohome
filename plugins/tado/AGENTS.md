@@ -48,7 +48,8 @@ Fields:
 - `oauth.blob_region` (optional)
 
 Auth flow:
-- Device flow via `gohome oauth device --provider tado`
+- Device flow via `gohome oauth device --provider tado`. Then, if run as root, `chown gohome:gohome`
+  the state file, and restart `gohome`: the running service keeps the old token in memory.
 
 State file (written by runner): `/var/lib/gohome/tado-token.json`
 ```json

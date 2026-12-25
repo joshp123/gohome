@@ -195,32 +195,3 @@ func EnabledPlugins(cfg *configv1.Config) map[string]bool {
 	}
 	return enabled
 }
-
-// BootstrapPathForProvider resolves the bootstrap file path from config.
-func BootstrapPathForProvider(cfg *configv1.Config, provider string) (string, error) {
-	if cfg == nil {
-		return "", fmt.Errorf("config is required")
-	}
-	switch provider {
-	case "tado":
-		if cfg.Tado == nil || cfg.Tado.BootstrapFile == "" {
-			return "", fmt.Errorf("tado bootstrap_file is required")
-		}
-		return cfg.Tado.BootstrapFile, nil
-	case "daikin":
-		if cfg.Daikin == nil || cfg.Daikin.BootstrapFile == "" {
-			return "", fmt.Errorf("daikin bootstrap_file is required")
-		}
-		return cfg.Daikin.BootstrapFile, nil
-	case "roborock":
-		if cfg.Roborock == nil || cfg.Roborock.BootstrapFile == "" {
-			return "", fmt.Errorf("roborock bootstrap_file is required")
-		}
-		return cfg.Roborock.BootstrapFile, nil
-	case "weheat":
-		// weheat uses hardcoded public client credentials; no bootstrap file.
-		return "", fmt.Errorf("weheat does not use a bootstrap file")
-	default:
-		return "", fmt.Errorf("unknown provider %q", provider)
-	}
-}

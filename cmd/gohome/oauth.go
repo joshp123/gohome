@@ -15,16 +15,17 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
-	"github.com/joshp123/gohome/internal/agenix"
 	"github.com/joshp123/gohome/internal/config"
 	"github.com/joshp123/gohome/internal/oauth"
-	"github.com/joshp123/gohome/internal/oauthflow"
-	"github.com/joshp123/gohome/internal/plugins"
+	"github.com/joshp123/gohome/plugins/daikin"
+	"github.com/joshp123/gohome/plugins/tado"
+	"github.com/joshp123/gohome/plugins/weheat"
 	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 	"golang.org/x/oauth2"
 )
@@ -57,51 +58,65 @@ func oauthUsage() {
 	fmt.Println("  persist --provider <id> --state <path> [--config <path>]")
 }
 
+// oauthOptions are the flags the three commands share.
+type oauthOptions struct {
+	provider   string
+	configPath string
+	cleanup    bool
+	jsonOut    bool
+	printToken bool
+	skipBlob   bool
+	// stateOut is the recovery copy of the state, statePath the file the daemon reads.
+	stateOut  string
+	statePath string
+}
+
+func (o *oauthOptions) addFlags(flags *flag.FlagSet) {
+	flags.StringVar(&o.provider, "provider", "", "OAuth provider ID")
+	flags.StringVar(&o.configPath, "config", config.DefaultPath, "Path to config.pbtxt")
+	flags.BoolVar(&o.cleanup, "cleanup", false, "Remove temp state file after successful persist")
+	flags.BoolVar(&o.jsonOut, "json", false, "Output JSON to stdout")
+	flags.BoolVar(&o.printToken, "print-token", false, "Include refresh token in output")
+	flags.BoolVar(&o.skipBlob, "skip-blob", false, "Skip blob storage persistence")
+}
+
+func (o *oauthOptions) addSignInFlags(flags *flag.FlagSet) {
+	flags.StringVar(&o.stateOut, "state-out", "", "Write OAuth state to this temp file")
+	flags.StringVar(&o.statePath, "state-path", "", "Override persisted state path")
+}
+
+// loadProvider reads the config and the provider's OAuth declaration, or exits.
+func loadProvider(opts oauthOptions) (*configv1.Config, oauth.Declaration) {
+	cfg, err := config.Load(opts.configPath)
+	if err != nil {
+		fatal("oauth", err)
+	}
+	decl, err := lookupDeclaration(opts.provider)
+	if err != nil {
+		fatal("oauth", err)
+	}
+	return cfg, decl
+}
+
 func authCodeCmd(args []string) {
+	var opts oauthOptions
 	flags := flag.NewFlagSet("auth-code", flag.ExitOnError)
-	provider := flags.String("provider", "", "OAuth provider ID")
+	opts.addFlags(flags)
+	opts.addSignInFlags(flags)
 	redirectURL := flags.String("redirect-url", "", "Redirect URL")
 	bootstrapFile := flags.String("bootstrap-file", "", "Override bootstrap file path")
-	configPath := flags.String("config", config.DefaultPath, "Path to config.pbtxt")
 	noOpen := flags.Bool("no-open", false, "Do not open the browser automatically")
-	stateOut := flags.String("state-out", "", "Write OAuth state to a temp file")
-	statePath := flags.String("state-path", "", "Override persisted state path")
-	cleanup := flags.Bool("cleanup", false, "Remove temp state file after successful persist")
-	jsonOut := flags.Bool("json", false, "Output JSON to stdout")
-	printToken := flags.Bool("print-token", false, "Include refresh token in output")
-	persistAgenix := flags.Bool("persist-agenix", true, "Persist bootstrap secret via agenix")
-	timeout := flags.Duration("timeout", 5*time.Minute, "Timeout for auth flow")
-	agenixRepo := flags.String("agenix-repo", "", "Path to the agenix secrets repo the bootstrap is saved in")
-	agenixSecret := flags.String("agenix-secret", "", "Override agenix secret name")
-	agenixRecipients := flags.String("agenix-recipients", "", "Space-separated recipient override")
-	skipBlob := flags.Bool("skip-blob", false, "Skip blob storage persistence")
+	timeout := flags.Duration("timeout", 5*time.Minute, "How long to wait for the browser to come back")
 	_ = flags.Parse(args)
 
-	if *provider == "" || *redirectURL == "" {
+	if opts.provider == "" || *redirectURL == "" {
 		oauthUsage()
 		os.Exit(2)
 	}
 
-	cfg, err := config.Load(*configPath)
-	if err != nil {
-		fatal("oauth", err)
-	}
-
-	decl, err := lookupDeclaration(cfg, *provider)
-	if err != nil {
-		fatal("oauth", err)
-	}
+	cfg, decl := loadProvider(opts)
 	if decl.Flow != oauth.FlowAuthCode {
 		fatal("oauth", fmt.Errorf("provider %q uses %s flow, not auth-code", decl.Provider, decl.Flow))
-	}
-	if decl.AuthorizeURL == "" {
-		fatal("oauth", fmt.Errorf("provider %q missing authorizeURL", decl.Provider))
-	}
-	if decl.TokenURL == "" {
-		fatal("oauth", fmt.Errorf("provider %q missing tokenURL", decl.Provider))
-	}
-	if strings.TrimSpace(decl.Scope) == "" {
-		fatal("oauth", fmt.Errorf("provider %q missing scope", decl.Provider))
 	}
 
 	bootstrap, err := resolveBootstrap(cfg, decl, *bootstrapFile)
@@ -127,20 +142,19 @@ func authCodeCmd(args []string) {
 
 	verifier := oauth2.GenerateVerifier()
 	authURL := conf.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(verifier))
-	printAuthPrompt(*jsonOut, "Open this URL to authorize:", authURL, "")
+	printAuthPrompt(opts.jsonOut, "Open this URL to authorize:", authURL, "")
 
 	if !*noOpen {
 		_ = openBrowser(authURL)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
-	defer cancel()
-
-	code, err := waitForAuthCode(ctx, *redirectURL, state, *jsonOut)
+	code, err := waitForAuthCode(*timeout, *redirectURL, state, opts.jsonOut)
 	if err != nil {
 		fatal("oauth", err)
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	token, err := conf.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil {
 		fatal("oauth", err)
@@ -149,67 +163,31 @@ func authCodeCmd(args []string) {
 		fatal("oauth", fmt.Errorf("no refresh_token returned; check scope and redirect URL"))
 	}
 
-	output, err := persistOAuthState(ctx, cfg, decl, bootstrap, token.RefreshToken, oauthRunOptions{
-		flow:             "auth-code",
-		jsonOut:          *jsonOut,
-		printToken:       *printToken,
-		stateOut:         *stateOut,
-		statePath:        *statePath,
-		cleanup:          *cleanup,
-		persistAgenix:    *persistAgenix,
-		agenixRepo:       *agenixRepo,
-		agenixSecret:     *agenixSecret,
-		agenixRecipients: parseRecipients(*agenixRecipients),
-		skipBlob:         *skipBlob,
-	})
+	output, err := saveSignIn(cfg, decl, bootstrap, token.RefreshToken, opts)
 	if err != nil {
 		fatal("oauth", err)
 	}
-
-	emitOAuthOutput(output, *jsonOut, *printToken)
+	emitOAuthOutput(output, opts.jsonOut)
 }
 
 func deviceCmd(args []string) {
+	var opts oauthOptions
 	flags := flag.NewFlagSet("device", flag.ExitOnError)
-	provider := flags.String("provider", "", "OAuth provider ID")
+	opts.addFlags(flags)
+	opts.addSignInFlags(flags)
 	bootstrapFile := flags.String("bootstrap-file", "", "Override bootstrap file path")
-	configPath := flags.String("config", config.DefaultPath, "Path to config.pbtxt")
 	noOpen := flags.Bool("no-open", false, "Do not open the browser automatically")
-	stateOut := flags.String("state-out", "", "Write OAuth state to a temp file")
-	statePath := flags.String("state-path", "", "Override persisted state path")
-	cleanup := flags.Bool("cleanup", false, "Remove temp state file after successful persist")
-	jsonOut := flags.Bool("json", false, "Output JSON to stdout")
-	printToken := flags.Bool("print-token", false, "Include refresh token in output")
-	persistAgenix := flags.Bool("persist-agenix", true, "Persist bootstrap secret via agenix")
 	timeout := flags.Duration("timeout", 5*time.Minute, "Timeout for device flow")
-	agenixRepo := flags.String("agenix-repo", "", "Path to the agenix secrets repo the bootstrap is saved in")
-	agenixSecret := flags.String("agenix-secret", "", "Override agenix secret name")
-	agenixRecipients := flags.String("agenix-recipients", "", "Space-separated recipient override")
-	skipBlob := flags.Bool("skip-blob", false, "Skip blob storage persistence")
 	_ = flags.Parse(args)
 
-	if *provider == "" {
+	if opts.provider == "" {
 		oauthUsage()
 		os.Exit(2)
 	}
 
-	cfg, err := config.Load(*configPath)
-	if err != nil {
-		fatal("oauth", err)
-	}
-
-	decl, err := lookupDeclaration(cfg, *provider)
-	if err != nil {
-		fatal("oauth", err)
-	}
+	cfg, decl := loadProvider(opts)
 	if decl.Flow != oauth.FlowDevice {
 		fatal("oauth", fmt.Errorf("provider %q uses %s flow, not device", decl.Provider, decl.Flow))
-	}
-	if decl.DeviceAuthURL == "" || decl.DeviceTokenURL == "" {
-		fatal("oauth", fmt.Errorf("provider %q missing device flow endpoints", decl.Provider))
-	}
-	if strings.TrimSpace(decl.Scope) == "" {
-		fatal("oauth", fmt.Errorf("provider %q missing scope", decl.Provider))
 	}
 
 	bootstrap, err := resolveBootstrap(cfg, decl, *bootstrapFile)
@@ -235,7 +213,7 @@ func deviceCmd(args []string) {
 		lines = append(lines, fmt.Sprintf("User code: %s", authResp.UserCode))
 	}
 	lines = append(lines, "")
-	printAuthPrompt(*jsonOut, lines...)
+	printAuthPrompt(opts.jsonOut, lines...)
 
 	if verifyURL != "" && !*noOpen {
 		_ = openBrowser(verifyURL)
@@ -245,138 +223,91 @@ func deviceCmd(args []string) {
 	if err != nil {
 		fatal("oauth", err)
 	}
-	if token.RefreshToken == "" {
-		fatal("oauth", fmt.Errorf("no refresh_token returned; check scope and client id"))
-	}
 
-	output, err := persistOAuthState(ctx, cfg, decl, bootstrap, token.RefreshToken, oauthRunOptions{
-		flow:             "device",
-		jsonOut:          *jsonOut,
-		printToken:       *printToken,
-		stateOut:         *stateOut,
-		statePath:        *statePath,
-		cleanup:          *cleanup,
-		persistAgenix:    *persistAgenix,
-		agenixRepo:       *agenixRepo,
-		agenixSecret:     *agenixSecret,
-		agenixRecipients: parseRecipients(*agenixRecipients),
-		skipBlob:         *skipBlob,
-	})
+	output, err := saveSignIn(cfg, decl, bootstrap, token.RefreshToken, opts)
 	if err != nil {
 		fatal("oauth", err)
 	}
 	output.VerifyURL = verifyURL
-	if authResp.UserCode != "" {
-		output.UserCode = authResp.UserCode
-	}
-
-	emitOAuthOutput(output, *jsonOut, *printToken)
+	output.UserCode = authResp.UserCode
+	emitOAuthOutput(output, opts.jsonOut)
 }
 
 func persistCmd(args []string) {
+	var opts oauthOptions
 	flags := flag.NewFlagSet("persist", flag.ExitOnError)
-	provider := flags.String("provider", "", "OAuth provider ID")
-	statePath := flags.String("state", "", "Path to OAuth state file")
-	configPath := flags.String("config", config.DefaultPath, "Path to config.pbtxt")
-	cleanup := flags.Bool("cleanup", false, "Remove temp state file after successful persist")
-	jsonOut := flags.Bool("json", false, "Output JSON to stdout")
-	printToken := flags.Bool("print-token", false, "Include refresh token in output")
-	persistAgenix := flags.Bool("persist-agenix", true, "Persist bootstrap secret via agenix")
-	agenixRepo := flags.String("agenix-repo", "", "Path to the agenix secrets repo the bootstrap is saved in")
-	agenixSecret := flags.String("agenix-secret", "", "Override agenix secret name")
-	agenixRecipients := flags.String("agenix-recipients", "", "Space-separated recipient override")
-	skipBlob := flags.Bool("skip-blob", false, "Skip blob storage persistence")
+	opts.addFlags(flags)
+	flags.StringVar(&opts.stateOut, "state", "", "Path to OAuth state file")
 	_ = flags.Parse(args)
 
-	if *provider == "" || *statePath == "" {
+	if opts.provider == "" || opts.stateOut == "" {
 		oauthUsage()
 		os.Exit(2)
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, decl := loadProvider(opts)
+	state, err := oauth.LoadState(opts.stateOut)
 	if err != nil {
 		fatal("oauth", err)
 	}
-
-	decl, err := lookupDeclaration(cfg, *provider)
+	output, err := persistState(cfg, decl, state, opts)
 	if err != nil {
 		fatal("oauth", err)
 	}
-
-	state, err := oauthflow.LoadState(*statePath)
-	if err != nil {
-		fatal("oauth", err)
-	}
-
-	bootstrap := oauth.Bootstrap{
-		ClientID:     state.ClientID,
-		ClientSecret: state.ClientSecret,
-		RefreshToken: state.RefreshToken,
-		Scope:        state.Scope,
-	}
-
-	output, err := persistLoadedState(context.Background(), cfg, decl, bootstrap, state, *statePath, false, oauthRunOptions{
-		flow:             "persist",
-		jsonOut:          *jsonOut,
-		printToken:       *printToken,
-		stateOut:         *statePath,
-		cleanup:          *cleanup,
-		persistAgenix:    *persistAgenix,
-		agenixRepo:       *agenixRepo,
-		agenixSecret:     *agenixSecret,
-		agenixRecipients: parseRecipients(*agenixRecipients),
-		skipBlob:         *skipBlob,
-	})
-	if err != nil {
-		fatal("oauth", err)
-	}
-
-	emitOAuthOutput(output, *jsonOut, *printToken)
+	output.Flow = "persist"
+	emitOAuthOutput(output, opts.jsonOut)
 }
 
-func lookupDeclaration(cfg *configv1.Config, provider string) (oauth.Declaration, error) {
-	available := make([]string, 0)
-	for _, plugin := range plugins.Compiled(cfg) {
-		decl := plugin.OAuthDeclaration()
-		if decl.Provider != "" {
-			available = append(available, decl.Provider)
-		}
+// lookupDeclaration reads the declarations off empty plugins. Building the configured ones would
+// refresh their tokens, and the running daemon would be left holding the rotated-out ones.
+func lookupDeclaration(provider string) (oauth.Declaration, error) {
+	declarations := []oauth.Declaration{
+		tado.Plugin{}.OAuthDeclaration(),
+		daikin.Plugin{}.OAuthDeclaration(),
+		weheat.Plugin{}.OAuthDeclaration(),
+	}
+	available := make([]string, 0, len(declarations))
+	for _, decl := range declarations {
 		if decl.Provider == provider {
 			return decl, nil
 		}
+		available = append(available, decl.Provider)
 	}
-
-	if len(available) == 0 {
-		return oauth.Declaration{}, fmt.Errorf("no providers compiled into this build")
-	}
-
 	return oauth.Declaration{}, fmt.Errorf("unknown provider %q (available: %s)", provider, strings.Join(available, ", "))
 }
 
 func resolveBootstrap(cfg *configv1.Config, decl oauth.Declaration, override string) (oauth.Bootstrap, error) {
-	if override == "" && decl.ClientID != "" {
-		return oauth.Bootstrap{SchemaVersion: oauth.SchemaVersion, ClientID: decl.ClientID, ClientSecret: decl.ClientSecret, Scope: decl.Scope}, nil
+	if override != "" {
+		return oauth.LoadBootstrap(override)
 	}
-	path := override
+	if decl.ClientID != "" {
+		return oauth.Bootstrap{ClientID: decl.ClientID, ClientSecret: decl.ClientSecret}, nil
+	}
+	path := ""
+	switch decl.Provider {
+	case "tado":
+		path = cfg.GetTado().GetBootstrapFile()
+	case "daikin":
+		path = cfg.GetDaikin().GetBootstrapFile()
+	}
 	if path == "" {
-		var err error
-		if path, err = config.BootstrapPathForProvider(cfg, decl.Provider); err != nil {
-			return oauth.Bootstrap{}, err
-		}
+		return oauth.Bootstrap{}, fmt.Errorf("%s is not configured here; pass --bootstrap-file", decl.Provider)
 	}
 	return oauth.LoadBootstrap(path)
 }
 
-func waitForAuthCode(ctx context.Context, redirectURL, state string, jsonOut bool) (string, error) {
+func waitForAuthCode(timeout time.Duration, redirectURL, state string, jsonOut bool) (string, error) {
 	parsed, err := url.Parse(redirectURL)
 	if err != nil {
 		return "", fmt.Errorf("invalid redirect URL: %w", err)
 	}
 
 	if isLoopback(parsed.Hostname()) && parsed.Scheme == "http" && parsed.Host != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
 		code, err := listenForAuthCode(ctx, parsed, state)
-		if err == nil {
-			return code, nil
+		if err == nil || ctx.Err() != nil {
+			return code, err
 		}
 		printAuthPrompt(jsonOut, fmt.Sprintf("Warning: failed to listen for callback, falling back to manual paste: %v", err))
 	}
@@ -474,24 +405,18 @@ type deviceAuthResponse struct {
 }
 
 type deviceTokenResponse struct {
-	AccessToken      string `json:"access_token"`
 	RefreshToken     string `json:"refresh_token"`
-	ExpiresIn        int    `json:"expires_in"`
-	TokenType        string `json:"token_type"`
-	Scope            string `json:"scope"`
 	Error            string `json:"error"`
 	ErrorDescription string `json:"error_description"`
 }
 
-func deviceAuthorize(ctx context.Context, url, clientID, scope string) (deviceAuthResponse, error) {
-	form := urlValues{
+func deviceAuthorize(ctx context.Context, endpoint, clientID, scope string) (deviceAuthResponse, error) {
+	form := url.Values{
 		"client_id": {clientID},
-	}
-	if scope != "" {
-		form["scope"] = []string{scope}
+		"scope":     {scope},
 	}
 	var resp deviceAuthResponse
-	if err := postForm(ctx, url, form, &resp); err != nil {
+	if err := postForm(ctx, endpoint, form, &resp); err != nil {
 		return deviceAuthResponse{}, err
 	}
 	if resp.DeviceCode == "" {
@@ -506,14 +431,14 @@ func deviceAuthorize(ctx context.Context, url, clientID, scope string) (deviceAu
 	return resp, nil
 }
 
-func pollDeviceToken(ctx context.Context, url string, bootstrap oauth.Bootstrap, auth deviceAuthResponse) (deviceTokenResponse, error) {
+func pollDeviceToken(ctx context.Context, endpoint string, bootstrap oauth.Bootstrap, auth deviceAuthResponse) (deviceTokenResponse, error) {
 	start := time.Now()
 	for {
 		if time.Since(start) > time.Duration(auth.ExpiresIn)*time.Second {
 			return deviceTokenResponse{}, fmt.Errorf("device authorization timed out")
 		}
 
-		form := urlValues{
+		form := url.Values{
 			"client_id":   {bootstrap.ClientID},
 			"device_code": {auth.DeviceCode},
 			"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
@@ -523,7 +448,7 @@ func pollDeviceToken(ctx context.Context, url string, bootstrap oauth.Bootstrap,
 		}
 
 		var token deviceTokenResponse
-		err := postForm(ctx, url, form, &token)
+		err := postForm(ctx, endpoint, form, &token)
 		if err != nil {
 			return deviceTokenResponse{}, err
 		}
@@ -539,17 +464,14 @@ func pollDeviceToken(ctx context.Context, url string, bootstrap oauth.Bootstrap,
 			continue
 		default:
 			if token.Error != "" {
-				return deviceTokenResponse{}, fmt.Errorf("device token error: %s", token.Error)
+				return deviceTokenResponse{}, fmt.Errorf("device token error: %s", strings.TrimSpace(token.Error+" "+token.ErrorDescription))
 			}
 			return deviceTokenResponse{}, fmt.Errorf("device token missing refresh_token")
 		}
 	}
 }
 
-type urlValues map[string][]string
-
-func postForm(ctx context.Context, endpoint string, values urlValues, out any) error {
-	form := url.Values(values)
+func postForm(ctx context.Context, endpoint string, form url.Values, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
@@ -608,37 +530,19 @@ func isLoopback(host string) bool {
 	return false
 }
 
-type oauthRunOptions struct {
-	flow             string
-	jsonOut          bool
-	printToken       bool
-	stateOut         string
-	statePath        string
-	cleanup          bool
-	persistAgenix    bool
-	skipBlob         bool
-	agenixRepo       string
-	agenixSecret     string
-	agenixRecipients []string
-}
-
 type oauthOutput struct {
-	Provider        string `json:"provider"`
-	Flow            string `json:"flow"`
-	VerifyURL       string `json:"verify_url,omitempty"`
-	UserCode        string `json:"user_code,omitempty"`
-	StatePath       string `json:"state_path,omitempty"`
-	StateOut        string `json:"state_out,omitempty"`
-	BlobPersisted   bool   `json:"blob_persisted,omitempty"`
-	AgenixPersisted bool   `json:"agenix_persisted,omitempty"`
-	AgenixPath      string `json:"agenix_path,omitempty"`
-	RefreshToken    string `json:"refresh_token,omitempty"`
+	Provider      string `json:"provider"`
+	Flow          string `json:"flow"`
+	VerifyURL     string `json:"verify_url,omitempty"`
+	UserCode      string `json:"user_code,omitempty"`
+	StatePath     string `json:"state_path,omitempty"`
+	StateOut      string `json:"state_out,omitempty"`
+	BlobPersisted bool   `json:"blob_persisted,omitempty"`
+	RefreshToken  string `json:"refresh_token,omitempty"`
 }
 
-func persistOAuthState(ctx context.Context, cfg *configv1.Config, decl oauth.Declaration, bootstrap oauth.Bootstrap, refreshToken string, opts oauthRunOptions) (oauthOutput, error) {
-	if bootstrap.Scope == "" {
-		bootstrap.Scope = decl.Scope
-	}
+// saveSignIn keeps a recovery copy of a new sign-in, then persists it.
+func saveSignIn(cfg *configv1.Config, decl oauth.Declaration, bootstrap oauth.Bootstrap, refreshToken string, opts oauthOptions) (oauthOutput, error) {
 	state := oauth.State{
 		SchemaVersion: oauth.SchemaVersion,
 		ClientID:      bootstrap.ClientID,
@@ -646,67 +550,66 @@ func persistOAuthState(ctx context.Context, cfg *configv1.Config, decl oauth.Dec
 		RefreshToken:  refreshToken,
 		Scope:         decl.Scope,
 	}
-	return persistLoadedState(ctx, cfg, decl, bootstrap, state, opts.stateOut, true, opts)
+	if opts.stateOut == "" {
+		name := fmt.Sprintf("gohome-oauth-%s-%s.json", decl.Provider, time.Now().UTC().Format("20060102-150405"))
+		opts.stateOut = filepath.Join(os.TempDir(), name)
+	}
+	if err := oauth.WriteState(opts.stateOut, state); err != nil {
+		return oauthOutput{}, err
+	}
+	output, err := persistState(cfg, decl, state, opts)
+	if err != nil {
+		return output, fmt.Errorf("%w; the sign-in is kept in %s, retry with: gohome oauth persist --provider %s --state %s", err, opts.stateOut, decl.Provider, opts.stateOut)
+	}
+	output.Flow = strings.ReplaceAll(decl.Flow, "_", "-")
+	return output, nil
 }
 
-func persistLoadedState(ctx context.Context, cfg *configv1.Config, decl oauth.Declaration, bootstrap oauth.Bootstrap, state oauth.State, tempPath string, writeTemp bool, opts oauthRunOptions) (oauthOutput, error) {
-	output := oauthOutput{Provider: decl.Provider, Flow: opts.flow}
-	path := tempPath
-	if path == "" {
-		path = oauthflow.DefaultTempPath(decl.Provider)
+// persistState writes the state file the daemon reads and mirrors it to the blob store.
+func persistState(cfg *configv1.Config, decl oauth.Declaration, state oauth.State, opts oauthOptions) (oauthOutput, error) {
+	output := oauthOutput{Provider: decl.Provider, StateOut: opts.stateOut}
+	statePath := opts.statePath
+	if statePath == "" {
+		statePath = decl.StatePath
 	}
-	if writeTemp {
-		if _, err := oauthflow.WriteTempState(path, state); err != nil {
-			return output, err
-		}
-	}
-	output.StateOut = path
-
-	var blobStore oauth.BlobStore
-	if !opts.skipBlob {
-		store, err := oauth.NewS3Store(cfg.Oauth)
-		if err != nil {
-			return output, err
-		}
-		blobStore = store
-	}
-	persistResult, err := oauthflow.PersistState(ctx, decl, state, blobStore, oauthflow.PersistOptions{
-		SkipBlob:          opts.skipBlob,
-		StatePathOverride: opts.statePath,
-	})
-	if err != nil {
+	if err := oauth.WriteState(statePath, state); err != nil {
 		return output, err
 	}
-	output.StatePath = persistResult.StatePath
-	output.BlobPersisted = persistResult.BlobSaved
+	output.StatePath = statePath
 
-	// A provider with published client credentials has no bootstrap secret to keep.
-	if opts.persistAgenix && decl.ClientID == "" {
-		agenixPath, err := persistAgenixBootstrap(ctx, decl.Provider, bootstrap, opts)
-		if err != nil {
+	if !opts.skipBlob {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := saveStateToBlob(ctx, cfg.Oauth, decl.Provider, state); err != nil {
 			return output, err
 		}
-		output.AgenixPersisted = true
-		output.AgenixPath = agenixPath
+		output.BlobPersisted = true
 	}
 
 	if opts.printToken {
 		output.RefreshToken = state.RefreshToken
 	}
-
-	if opts.cleanup && output.StateOut != "" {
-		if err := os.Remove(output.StateOut); err != nil {
+	if opts.cleanup {
+		if err := os.Remove(opts.stateOut); err != nil {
 			fmt.Fprintf(os.Stderr, "oauth: cleanup failed: %v\n", err)
 		}
 	}
-
 	return output, nil
 }
 
-func emitOAuthOutput(output oauthOutput, jsonOut bool, printToken bool) {
-	if !printToken {
-		output.RefreshToken = ""
+func saveStateToBlob(ctx context.Context, cfg *configv1.OAuthConfig, provider string, state oauth.State) error {
+	store, err := oauth.NewS3Store(cfg)
+	if err != nil {
+		return err
 	}
+	payload, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return store.Save(ctx, provider, payload)
+}
+
+func emitOAuthOutput(output oauthOutput, jsonOut bool) {
 	if jsonOut {
 		payload, err := json.MarshalIndent(output, "", "  ")
 		if err != nil {
@@ -716,17 +619,10 @@ func emitOAuthOutput(output oauthOutput, jsonOut bool, printToken bool) {
 		return
 	}
 
-	if output.StatePath != "" {
-		fmt.Printf("State file: %s\n", output.StatePath)
-	}
-	if output.StateOut != "" {
-		fmt.Printf("Temp state file: %s\n", output.StateOut)
-	}
+	fmt.Printf("State file: %s\n", output.StatePath)
+	fmt.Printf("Temp state file: %s\n", output.StateOut)
 	fmt.Printf("Blob persisted: %t\n", output.BlobPersisted)
-	if output.AgenixPersisted {
-		fmt.Printf("Agenix secret: %s\n", output.AgenixPath)
-	}
-	if printToken && output.RefreshToken != "" {
+	if output.RefreshToken != "" {
 		fmt.Printf("Refresh token: %s\n", output.RefreshToken)
 	}
 }
@@ -739,35 +635,6 @@ func printAuthPrompt(jsonOut bool, lines ...string) {
 	for _, line := range lines {
 		fmt.Fprintln(out, line)
 	}
-}
-
-func parseRecipients(raw string) []string {
-	return strings.Fields(raw)
-}
-
-func defaultAgenixSecret(provider string) string {
-	return fmt.Sprintf("gohome-%s-bootstrap.age", provider)
-}
-
-func persistAgenixBootstrap(ctx context.Context, provider string, bootstrap oauth.Bootstrap, opts oauthRunOptions) (string, error) {
-	repo := strings.TrimSpace(opts.agenixRepo)
-	if repo == "" {
-		return "", fmt.Errorf("agenix repo not configured: pass --agenix-repo")
-	}
-	secret := strings.TrimSpace(opts.agenixSecret)
-	if secret == "" {
-		secret = defaultAgenixSecret(provider)
-	}
-	payload, err := json.MarshalIndent(bootstrap, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	writer := agenix.Writer{
-		RepoPath:   repo,
-		SecretName: secret,
-		Recipients: opts.agenixRecipients,
-	}
-	return writer.Write(ctx, payload)
 }
 
 func fatal(action string, err error) {
