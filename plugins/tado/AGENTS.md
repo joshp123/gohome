@@ -4,6 +4,8 @@
 Tado controls cloud‑connected thermostats and heating zones.
 
 ## Before interpreting any Tado reading
+Heating power is the heat Tado asks for, not proof that a radiator is giving any. A Tado
+device may also be in use only as a room sensor, so check the deployment's own notes.
 
 ## Capabilities
 - List zones
@@ -17,12 +19,18 @@ Tado controls cloud‑connected thermostats and heating zones.
 ## Methods
 - `ListZones`: returns available zones and IDs.
 - `SetTemperature`: sets target temperature for a zone.
+- `GetSourceData`: returns Tado's own response for ZONES, ZONE_STATES, WEATHER, HOME_STATE, DEVICES or
+  DAY_REPORT (which needs a positive zone ID and a YYYY-MM-DD date), with its `ratelimit` and
+  `ratelimit-policy` headers. Each call costs one request of the account's daily quota.
 
 ## CLI quick use
 ```
 gohome-cli tado zones
-gohome-cli tado set <zone> 20
+gohome-act tado set <zone> 20
 ```
+
+`gohome-act` needs an actuation policy file (`/etc/gohome/actuation-policy.pbtxt` or `--policy`) and refuses
+everything without one.
 
 ## State
 - Metrics: inside temperature, humidity, target setpoint, heating power, power/override status, and last update timestamp per zone; outside temperature and solar intensity at home level.
@@ -62,45 +70,16 @@ State file (written by runner): `/var/lib/gohome/tado-token.json`
 }
 ```
 
-## Historical data integrity
+## Requests and quota
 
-Written by AI on 2026.11.06 by model gpt-6-astra.
+Each scrape makes three GET requests (zones, combined zone states, weather). At the
+module's 30-second interval that is 8,640 a day, plus one home discovery per process.
+The [vendor quota documentation](https://help.tado.com/en/articles/12165739-limitation-for-rest-api-usage)
+lists 100/day or 20,000/day according to subscription. The running gohome owns the
+rotating refresh token: never start a second OAuth manager, use `GetSourceData`.
 
-
-## API coverage audit and safe source reads
-
-Written by AI on 2026.11.08 by model gpt-6-astra.
-
-
-`GetSourceData` reads the unmodified vendor response through the running hub's
-OAuth manager. Its resource enum allows ZONES, ZONE_STATES, WEATHER, HOME_STATE,
-DEVICES and DAY_REPORT. DAY_REPORT requires a positive zone ID and YYYY-MM-DD
-date. Response JSON is protobuf bytes; the response also carries `ratelimit`
-and `ratelimit-policy` headers. It cannot call arbitrary URLs or write settings.
-Each call costs one source request after initial home discovery. No periodic
-requests are added. Use stdin with `gohome-cli call` for request JSON.
-
-| What the API gives | Exported before | Exported now | Left out and why |
-|---|---|---|---|
-| Temperature, humidity, heating demand and timestamps | Values, temperature timestamp | Values and all sensor timestamps | No separate valve-position measurement in the checked schema |
-| Zone HOME/AWAY, connection, window detection, override/termination, geolocation override, preparation, offline schedule | Selected power/override booleans | Metrics below | HOME/AWAY is a reported mode, not physical occupancy |
-| Device connection, mounting/errors, child lock, pairing | Battery only | Battery plus metrics below | Static capability, orientation and firmware strings are not measurements |
-| Weather condition and timestamps | Temperature and solar intensity | Condition and all source timestamps too | None from the checked response schema |
-| Daily zone reports | Selected fields, categorical conversions | Separate history series; categories and durations retained | No interpolation into live samples |
-| Home account presence/away reason | Not collected | Zone HOME/AWAY retained | Separate `/state` endpoint not polled: account quota is unverified |
-| Display preferences, future schedule changes, capabilities, account data | Not collected | Not collected | Configuration or personal data, not current observations |
-
-The cloud audit is incomplete until this reader is deployed. The hub state file
-contains only a rotating refresh token; its access token lives in the running
-process. A second OAuth manager would compete with that process. Do not run a
-local cloud collector or refresh tokens to obtain audit data.
-
-The collector currently makes three GET requests per collection (zones, combined
-zone states, weather), plus one home discovery per process. At a 15-second
-collection interval this is 17,280 requests/day. The
-[vendor quota documentation](https://help.tado.com/en/articles/12165739-limitation-for-rest-api-usage)
-lists 100/day or 20,000/day according to subscription. Read this account's actual
-headers before making audit/history calls; no quota has been assumed verified.
+Not collected: the home `/state` endpoint, future schedules, capabilities, display
+preferences and account data.
 
 ## Additional metrics
 
@@ -112,8 +91,7 @@ Missing fields are absent. Explicit null window/override states mean inactive.
 Power ON does not imply heating activity when heating demand is absent.
 
 Schema evidence: [PyTado's device and zone models](https://github.com/wmalgadey/PyTado/tree/master/PyTado/models/pre_line_x)
-and its checked-in response fixtures. Live value comparison remains a post-deploy
-check; no new cloud measurements are claimed verified from these fixtures.
+and its checked-in response fixtures.
 
 | Metric (`gohome_tado_` prefix) | Meaning | Labels |
 |---|---|---|
@@ -165,21 +143,11 @@ plus 100 reserved requests. Cached reports can be reused after an interrupted ru
 Start with one day to establish the response and retention; expand only within
 that verified quota budget.
 
+Day reports overlap their neighbours by 15 minutes either side, and the script does not
+cut them. Recovering adjacent days stops on the overlap or counts some heating twice.
+
 History uses `gohome_tado_history_*`, separate from live samples. Day-report
 points are not assumed to be instantaneous sensor observations. Heating demand,
 mode and weather intervals retain categorical labels and the source interval's
 duration in seconds at its start timestamp. Sunny is boolean, not solar intensity.
 No null values or missing timestamps become zero. Sub-1% humidity stays sub-1%.
-
-Post-deploy checks:
-1. Read ZONES, ZONE_STATES and WEATHER through GetSourceData. Record quota headers;
-   compare every returned observational field against the table, including fields
-   absent in the fixtures. No settings writes or OAuth refresh outside the hub.
-2. Compare `/metrics` to those responses: link, presence, window/override nulls,
-   battery/connection/mounting states and timestamps. Check failed collections
-   retain only health metadata, not device values.
-3. Prepare one complete day's history for all zones. Inspect source point and
-   interval timestamps, category names, humidity units and the candidate series.
-4. Expand to the available history within quota; review the missing-sample
-   counts, then import. Require matching post-import values and
-   counts; rerunning must prepare zero already-imported samples.

@@ -14,6 +14,7 @@ Daikin Onecta controls cloud‑connected HVAC units.
 
 ## Methods
 - `ListUnits`: returns available units and IDs.
+- `GetUnitStatus`: returns typed state, temperatures, faults and setpoints of one unit (the first if no ID is given).
 - `GetUnitState`: returns raw JSON payload.
 - `SetOnOff`: toggles power.
 - `SetOperationMode`: sets HVAC mode.
@@ -52,39 +53,35 @@ State file (written by runner): `/var/lib/gohome/daikin-credentials.json`
 }
 ```
 
-## Historical data integrity
-
-Written by AI on 2026.11.06 by model gpt-6-astra.
-
-
 ## Read-only API coverage
 
 Written by AI on 2026.11.08 by model gpt-6-astra.
 
 `GET /v1/gateway-devices` contains the unit's measurements, configured states,
-management-point faults and rolling electricity history. Collection uses the
-existing ten-minute cache: at most 144 ordinary polling requests/day against the
-200/day limit. Metrics, unit inspection and electricity share that cache. The
+management-point faults and rolling electricity history. Metrics, unit inspection
+and electricity share a ten-minute cache: about 144 requests/day against the
+200/day limit. A read Daikin refuses is not repeated for five minutes, and a
+write is read back once Daikin's cloud has had ten seconds to show it. The
 energy exporter reads a saved response and makes no cloud or OAuth requests.
-Only the running hub owns token refresh.
+Only the running gohome owns token refresh.
 
-| API data for this unit | Exported before this audit | Exported now | Left out and why |
-|---|---|---|---|
-| Room/outdoor temperature, humidity, per-mode setpoints | Yes | Same raw readings | No additional sensors in this response |
-| Power, operation mode, cloud connectivity | Yes | Same raw states | — |
-| Climate error/warning/caution flags | Yes | Flags on every management point | — |
-| Gateway and outdoor-unit faults, raw error codes | No | Flags and `error_code_info` | Codes are preserved verbatim, including empty and `00-` |
-| Fan mode, fixed speed, vertical direction per operation mode | No | `fan_mode`, `fan_speed_level`, `fan_direction` | These are configured settings, not measured fan speed or proof that the fan runs |
-| Powerful mode configured/active | No | `powerful_mode`, `powerful_mode_active` | — |
-| Holiday active/enabled | Active only | Active and `holiday_mode_enabled` | — |
-| Schedule mode, enabled state, selected schedule | No | `schedule_mode`, `schedule_enabled`, `schedule_selected` | — |
-| Stored schedule actions and schedule names | Raw RPC only | Raw RPC | Configuration, not executed events; `nextAction` is empty on this unit |
-| Gateway firmware/model and indoor software version | No | `firmware_info` | Update-support capability is static API metadata |
-| Gateway timestamp | No | `device_timestamp_seconds` | This timestamps the response, not an independent timestamp for every sensor |
-| Heating/cooling electricity history | Raw RPC only | Raw slots, interval timestamps, completed history | No power estimate, derived counter, sums or interpolated history |
-| IP, MAC, SSID, serial number | Raw RPC only | Raw RPC | Private network/identity metadata, not house readings |
-| Allowed values, ranges, steps, settable flags, management-point categories | Raw RPC only | Raw RPC | API schema and control capabilities, not measurements |
-| Gas consumption, thermal output, horizontal swing, air purification, images | Absent | Absent | Not supplied by this unit; do not create empty or zero series |
+| API data | Exported | Left out and why |
+|---|---|---|
+| Room/outdoor temperature, humidity, per-mode setpoints | Raw readings | No additional sensors in this response |
+| Power, operation mode, cloud connectivity | Raw states | — |
+| Climate error/warning/caution flags | Flags on every management point | — |
+| Gateway and outdoor-unit faults, raw error codes | Flags and `error_code_info` | Codes are preserved verbatim, including empty and `00-` |
+| Fan mode, fixed speed, vertical direction per operation mode | `fan_mode`, `fan_speed_level`, `fan_direction` | These are configured settings, not measured fan speed or proof that the fan runs |
+| Powerful mode configured/active | `powerful_mode`, `powerful_mode_active` | — |
+| Holiday active/enabled | Active and `holiday_mode_enabled` | — |
+| Schedule mode, enabled state, selected schedule | `schedule_mode`, `schedule_enabled`, `schedule_selected` | — |
+| Stored schedule actions and schedule names | Raw RPC | Configuration, not executed events |
+| Gateway firmware/model and indoor software version | `firmware_info` | Update-support capability is static API metadata |
+| Gateway timestamp | `device_timestamp_seconds` | This timestamps the response, not an independent timestamp for every sensor |
+| Heating/cooling electricity history | Raw slots, interval timestamps, completed history | No power estimate, derived counter, sums or interpolated history |
+| IP, MAC, SSID, serial number | Raw RPC | Private network/identity metadata, not house readings |
+| Allowed values, ranges, steps, settable flags, management-point categories | Raw RPC | API schema and control capabilities, not measurements |
+| Gas consumption, thermal output, horizontal swing, air purification, images | Absent | Not supplied by every unit; do not create empty or zero series |
 
 The maintained [Onecta client](https://github.com/jwillemsen/daikin-onecta/blob/main/src/daikin_onecta/client.py)
 also exposes `GET /v1/sites`. Its [site model](https://github.com/jwillemsen/daikin-onecta/blob/main/src/daikin_onecta/models.py)
@@ -116,7 +113,7 @@ Failed source reads export none of these device readings.
 | `powerful_mode_active` | — | 1 active, 0 inactive |
 | `holiday_mode_enabled` | — | 1 enabled, 0 disabled |
 | `fan_mode` | `operation_mode`, `mode` | 1 for selected configured fan mode |
-| `fan_speed_level` | `operation_mode`, `mode` | Raw fixed-speed level, 1–5 on this unit, not RPM or percent |
+| `fan_speed_level` | `operation_mode`, `mode` | Raw fixed-speed level, not RPM or percent |
 | `fan_direction` | `operation_mode`, `axis`, `direction` | 1 for configured direction |
 | `schedule_mode` | `mode` | 1 for selected schedule mode |
 | `schedule_enabled` | `mode` | 1 enabled, 0 disabled |
@@ -162,11 +159,6 @@ stored samples, refuses conflicting values and never deletes data. It does not
 read or refresh tokens. Keep the gateway JSON beside the backup. After importing,
 export the same metric and compare every label, timestamp and value with the
 input; HTTP success alone is not verification.
-
-
-After deployment, check `/metrics/daikin` on the hub for the metric contract
-above, and that new samples are stored at their buckets' start times.
-No deployment is performed by the audit/export tools.
 
 ### Scrape-time copies
 
