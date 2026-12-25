@@ -39,11 +39,6 @@ const (
 	floorPixelUnassignedFloor = 0xFF
 )
 
-type MapBlockInfo struct {
-	Type   int
-	Length int
-}
-
 // floorGrid holds the device's floor cells. The device stores the southern
 // row first; pixelAt takes image coordinates, where y grows downwards.
 type floorGrid struct {
@@ -195,18 +190,6 @@ func readMapBlocks(raw []byte) ([]mapBlock, error) {
 		blockStart = blockDataStart + blockDataLength
 	}
 	return blocks, nil
-}
-
-func ListMapBlocks(raw []byte) ([]MapBlockInfo, error) {
-	blocks, err := readMapBlocks(raw)
-	if err != nil {
-		return nil, err
-	}
-	infos := make([]MapBlockInfo, 0, len(blocks))
-	for _, block := range blocks {
-		infos = append(infos, MapBlockInfo{Type: block.blockType, Length: len(block.data)})
-	}
-	return infos, nil
 }
 
 func parseVacuumMap(raw []byte, roomNames map[uint32]string) (vacuumMap, error) {
