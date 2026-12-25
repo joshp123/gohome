@@ -1,7 +1,8 @@
 # Roborock - Agent Context
 
 ## What This Is
-Roborock controls Roborock vacuums (Qrevo S) via local TCP after a one-time cloud bootstrap.
+Roborock controls Roborock vacuums (Qrevo S) over local TCP. The Roborock cloud supplies the device list and keys at every
+start, and the live map.
 
 ## Capabilities
 - List vacuums
@@ -16,11 +17,12 @@ Roborock controls Roborock vacuums (Qrevo S) via local TCP after a one-time clou
 ## Limits
 - Camera/live view is not supported on Qrevo S (no camera hardware)
 - No remote-control joystick in v1
-- Cloud login is required for bootstrap only
-- Cloud fallback is optional and not enabled by default (status-only fallback; commands still require local)
-- Fan/mop numeric codes are device-specific; prefer CLI-friendly modes unless you know the codes
+- The Roborock cloud must be reachable when gohome starts, and for maps. Readings and commands are local after that
+- Cloud fallback is optional and off by default. It covers reads only; commands always need the local connection
+- Fan and mop modes are numeric codes, and which codes exist depends on the model
+- `SetFanSpeed`, `CleanZone` and turning Do Not Disturb off are not known to work: Home Assistant's library sends them in another shape
 
-## Live Map (v2)
+## Live map
 - Live map requires MQTT access via Roborock cloud (map RPC channel).
 - HTTP endpoint: `http://<gohome-host>:8080/roborock/map.png?device_name=<device>`
 - The PNG shows the rooms, the dock (green square), the vacuum (white circle
@@ -48,12 +50,12 @@ Roborock controls Roborock vacuums (Qrevo S) via local TCP after a one-time clou
 - `Stop`: stop cleaning.
 - `Dock`: return to dock.
 - `Locate`: locate/beep the vacuum.
-- `SetFanSpeed`: set fan speed by name or numeric code.
-- `SetMopMode`: set mop mode by name or numeric code.
-- `SetMopIntensity`: set mop intensity by name or numeric code.
+- `SetFanSpeed`: set fan speed by numeric code, given as text.
+- `SetMopMode`: set mop mode by numeric code, given as text.
+- `SetMopIntensity`: set mop intensity by numeric code, given as text.
 - `CleanZone`: clean specific zones with optional repeats.
 - `CleanSegment`: clean specific segments with optional repeats.
-- `ListSegments`: fetch segment IDs from the current map snapshot (IDs only).
+- `ListSegments`: fetch segment IDs from the current map snapshot, with their size, bounds and label.
 - `GoTo`: drive to coordinates.
 - `SetDnd`: set DND schedule and enable/disable.
   - Time format: `HH:MM` (24-hour).
@@ -63,12 +65,15 @@ Roborock controls Roborock vacuums (Qrevo S) via local TCP after a one-time clou
 ```
 gohome-cli roborock status
 gohome-cli roborock rooms
-gohome-cli roborock clean kitchen
-gohome-cli roborock mop kitchen
-gohome-cli roborock vacuum kitchen
-gohome-cli roborock smart kitchen
 gohome-cli roborock map --labels names --path
+gohome-act roborock clean <room|--all>
+gohome-act roborock dock
+gohome-act roborock locate
 ```
+
+`gohome-act` needs an actuation policy file (`/etc/gohome/actuation-policy.pbtxt` or `--policy`) and refuses
+everything without one. On the host, `gohome roborock probe --methods get_timer,...` prints the vacuum's raw answer
+to a read method no RPC covers, such as its schedule.
 
 ## State
 Metrics:
@@ -101,7 +106,6 @@ reports only what it covered.
 - Invalid or expired bootstrap credentials
 - Device offline or unreachable over local TCP
 - Command rejected by device
-- Use `jq -n` to build JSON for gRPC calls to avoid quoting mistakes.
 
 ## Required Config
 Canonical config file: `/etc/gohome/config.pbtxt` (textproto).
@@ -110,21 +114,11 @@ Fields:
 - `roborock.bootstrap_file` (required; JSON with bootstrap credentials)
 - `roborock.cloud_fallback` (optional; default false)
 - `roborock.device_ip_overrides` (optional; map of device_id -> LAN IP to skip UDP discovery)
-- `roborock.segment_names` (optional; map of segment_id -> room label)
   - Required when controlling a vacuum over Tailscale subnet routing (broadcast discovery won’t cross subnets)
-
-Bootstrap JSON schema:
-```json
-{
-  "schema_version": 1,
-  "username": "user@example.com",
-  "user_data": { "rruid": "...", "token": "...", "uid": "..." },
-  "base_url": "https://user.roborock.com"
-}
-```
+- `roborock.segment_names` (optional; map of segment_id -> room label)
 
 ## Bootstrap Flow
-Use the CLI to request a code and write the bootstrap JSON into the configured path:
+`gohome roborock bootstrap` signs in and writes the bootstrap JSON, which holds the account's keys:
 ```
 gohome roborock bootstrap --email user@example.com
 ```
@@ -148,22 +142,15 @@ Paste the JSON contents from `/tmp/roborock-bootstrap.json` into the editor.
    - set `services.gohome.plugins.roborock.bootstrapFile = config.age.secrets.roborock-bootstrap.path`.
 5) Deploy your host.
 
-## Development
-Use `devenv` for toolchain setup (Go + protoc plugins):
-```
-devenv shell
-bash tools/generate.sh
-```
-
 ## Connection reliability
 
 Written by AI on 2026.11.06 by model gpt-6-astra.
 
-Previously, dead local connections stayed cached indefinitely, and overlapping
-requests could remove the wrong subscriber. Channels now use stable subscriber
-IDs and are replaced after read, write, RPC timeout or keepalive failures.
-Reads retry once; control commands are never retried automatically. Optional
-cloud fallback reads the vacuum over MQTT, not cached discovery metadata.
+A local connection is replaced after a read, write, RPC timeout or keepalive
+failure. A read whose connection drops is tried once more; control commands are
+never repeated. With cloud fallback on, a vacuum that cannot be reached locally
+is read over the cloud's MQTT for a minute before the local connection is tried
+again, and gohome logs the switch each way.
 Failed scrapes export only the failure gauge, never previous device readings.
 
 The Qrevo S was verified using protocol `1.0`; L01 remains untested on hardware.
@@ -181,11 +168,6 @@ This requires exactly one vacuum in the account. It checks status, cleaning
 history, connection recovery, concurrent reads, missing metrics on failure,
 MQTT fallback and the HTTP map image. It sends no cleaning, docking or setting
 commands; connection failures are injected into the test client's own sockets.
-
-## Historical data integrity
-
-Written by AI on 2026.11.06 by model gpt-6-astra.
-
 
 ## Consumable wear
 
@@ -250,29 +232,29 @@ It does not identify the person, app or automation responsible.
 
 Written by AI on 2026.11.08 by model gpt-6-astra.
 
-| What the API gives | Exported before the audit | Exported now | Left out and why |
-| --- | --- | --- | --- |
-| Status, battery, cleaning area/time, suction and mop modes | Metrics and GetStatus | Retained | Nothing |
-| Consumable time and use counters | Consumable metrics and typed GetStatus | Retained | Unsupported parts remain absent |
-| Dock faults, charging/drying/washing, progress, avoidance, map and lock state | Mostly discarded | Optional typed GetStatus.readings and individual gauges below | Nothing with established meaning |
-| Dock/robot/common sensor bitfields | Discarded | Raw bitfield gauges | No invented interpretation of reserved bits |
-| Lifetime dust collection count | Discarded | total_dust_collections gauge and GetStatus | Nothing |
-| Wi-Fi signal | Discarded | wifi_signal_dbm | SSID, IP, MAC and BSSID: network identities, not house readings |
-| Dust collection, washing, drying and carpet settings | Discarded | Typed GetStatus.settings and nine gauges | Motor currents, cliff thresholds and heater tuning: firmware configuration |
-| Latest cleaning record | Start/end and finished flag | All 17 observed fields; typed last_record; timestamped run metrics | Nothing |
-| Retained cleaning history | Latest record only | GetCleaningHistory returns every retained record | Runs no longer retained cannot be reconstructed from lifetime totals |
-| Current map and room geometry | PNG and ListSegments | Retained; GetMapDetails also returns the complete raw RR map | No raw map blocks are discarded by GetMapDetails |
-| Room IDs, names and types | Configured names only | GetMapDetails.rooms joins device mapping to cloud names | No per-room duration or cleaned-area records were returned by the V1 record API |
-| Obstacle markers | Discarded | GetMapDetails.obstacles: raw mm coordinates, type, ignored flag, photo ID when present | Confidence score not derived from undocumented numerator/denominator; raw map retains both |
-| Historical map images | Not exposed | map.png?record_id=<record begin timestamp> | No map switch or restore is used |
-| Saved map names, IDs, dates and backups | Not exposed | ListSavedMaps | Does not load a floor: that changes device state |
-| Obstacle photos | Not exposed | No photos available on the tested Qrevo S | Structured-light model; observed marker has an empty photo ID. No dummy photo endpoint |
-| Per-room cleaning sequence and custom modes | Not exposed | No readings available: both returned empty lists | Room configuration is not a per-room cleaning record |
-| DND/charging timers, schedules, voice, LEDs, locale | Some control methods | Status flags retained | UI and schedule configuration, not sensor history; no settings changed |
-| Cleaning estimate internals | Not exposed | Not promoted to measurements | Idle response contains zero estimates and undocumented rate units; not measured cleaning data |
-| msg_seq, msg_ver, lab/debug flags, feature masks, distance_off, kct, subdivision_sets, camera_status | Discarded | Not promoted to measurements | Protocol bookkeeping, capabilities or undocumented firmware configuration; camera_status alone does not prove camera hardware |
-| get_dock_info, get_mop_motor_status, get_wash_towel_params | Not used | Not polled | This model returns unknown_method |
-| Dynamic map diff/data | Not used | Full RR map retained instead | Incremental transport optimisation; no extra house measurement |
+| What the API gives | Exported | Left out and why |
+| --- | --- | --- |
+| Status, battery, cleaning area/time, suction and mop modes | Metrics and GetStatus | Nothing |
+| Consumable time and use counters | Consumable metrics and typed GetStatus | Unsupported parts remain absent |
+| Dock faults, charging/drying/washing, progress, avoidance, map and lock state | Optional typed GetStatus.readings and individual gauges below | Nothing with established meaning |
+| Dock/robot/common sensor bitfields | Raw bitfield gauges | No invented interpretation of reserved bits |
+| Lifetime dust collection count | total_dust_collections gauge and GetStatus | Nothing |
+| Wi-Fi signal | wifi_signal_dbm | SSID, IP, MAC and BSSID: network identities, not house readings |
+| Dust collection, washing, drying and carpet settings | Typed GetStatus.settings and nine gauges | Motor currents, cliff thresholds and heater tuning: firmware configuration |
+| Latest cleaning record | All 17 observed fields; typed last_record; timestamped run metrics | Nothing |
+| Retained cleaning history | GetCleaningHistory returns every retained record | Runs no longer retained cannot be reconstructed from lifetime totals |
+| Current map and room geometry | PNG and ListSegments; GetMapDetails also returns the complete raw RR map | No raw map blocks are discarded by GetMapDetails |
+| Room IDs, names and types | GetMapDetails.rooms joins device mapping to cloud names | No per-room duration or cleaned-area records were returned by the V1 record API |
+| Obstacle markers | GetMapDetails.obstacles: raw mm coordinates, type, ignored flag, photo ID when present | Confidence score not derived from undocumented numerator/denominator; raw map retains both |
+| Historical map images | map.png?record_id=<record begin timestamp> | No map switch or restore is used |
+| Saved map names, IDs, dates and backups | ListSavedMaps | Does not load a floor: that changes device state |
+| Obstacle photos | No photos available on the tested Qrevo S | Structured-light model; observed marker has an empty photo ID. No dummy photo endpoint |
+| Per-room cleaning sequence and custom modes | No readings available: both returned empty lists | Room configuration is not a per-room cleaning record |
+| DND/charging timers, schedules, voice, LEDs, locale | Status flags | UI and schedule configuration, not sensor history; no settings changed |
+| Cleaning estimate internals | Not promoted to measurements | Idle response contains zero estimates and undocumented rate units; not measured cleaning data |
+| msg_seq, msg_ver, lab/debug flags, feature masks, distance_off, kct, subdivision_sets, camera_status | Not promoted to measurements | Protocol bookkeeping, capabilities or undocumented firmware configuration; camera_status alone does not prove camera hardware |
+| get_dock_info, get_mop_motor_status, get_wash_towel_params | Not polled | This model returns unknown_method |
+| Dynamic map diff/data | Full RR map retained instead | Incremental transport optimisation; no extra house measurement |
 
 Sources: [Roborock's Qrevo S hardware description](https://ae.roborock.com/pages/roborock-qrevo-s),
 [python-roborock V1 records and status](https://github.com/Python-roborock/python-roborock/blob/16e7970ad3e255a03571aa2dd59a412b2c622d8c/roborock/data/v1/v1_containers.py),
@@ -373,7 +355,8 @@ fields. Area is converted from mm² to m²; `area` and `cleaned_area` are kept
 separate. Duration is active cleaning time, not end minus start. A long paused
 run can span hours while recording only minutes of cleaning.
 
-History backfill uses only the dedicated `gohome_roborock_cleaning_run_*`
+To import runs from before gohome, take the records from `GetCleaningHistory` and
+use only the dedicated `gohome_roborock_cleaning_run_*`
 series, canonical scrape labels and device end timestamps. Before importing,
 export those exact destination series and retain the source records privately.
 Do not overwrite the sampled `last_clean_*` or lifetime counters: individual
@@ -384,9 +367,8 @@ value and timestamp using VictoriaMetrics' export API.
 
 A status scrape makes 11 device reads: status, summary, latest record,
 consumables and seven operational-setting requests (10 with no records).
-At the configured 15-second scrape interval that is 44 local RPCs per minute,
-without extra cloud discovery. Failed local reads retry once; optional MQTT
-fallback applies to the same reads. No published vendor rate allowance was
+At the module's 30-second scrape interval that is 22 local RPCs per minute,
+without extra cloud discovery. No published vendor rate allowance was
 found; this count is not a claimed cloud quota. Full history is on demand
 (21 reads for 20 records); map/details are on demand, with the existing
 five-second current-map cache. No unsupported dock/motor methods are polled.
