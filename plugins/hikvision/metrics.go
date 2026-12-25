@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joshp123/gohome/internal/core"
 	hikvisionv1 "github.com/joshp123/gohome/proto/gen/plugins/hikvision/v1"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -144,14 +145,14 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 			"line_crossing": read.line.Enabled,
 			"intrusion":     read.intrusion.Enabled,
 		} {
-			ch <- prometheus.MustNewConstMetric(c.detectionEnabled, prometheus.GaugeValue, boolValue(enabled), detection)
+			ch <- prometheus.MustNewConstMetric(c.detectionEnabled, prometheus.GaugeValue, core.BoolMetricValue(enabled), detection)
 		}
 	}
 	c.lastSuccess.Collect(ch)
 	collectStatusMetrics(ctx, c.client, ch)
 
 	status := c.stream.Status()
-	ch <- prometheus.MustNewConstMetric(c.streamConnected, prometheus.GaugeValue, boolValue(status.Connected))
+	ch <- prometheus.MustNewConstMetric(c.streamConnected, prometheus.GaugeValue, core.BoolMetricValue(status.Connected))
 	if !status.LastMessage.IsZero() {
 		ch <- prometheus.MustNewConstMetric(c.streamLastMessage, prometheus.GaugeValue, float64(status.LastMessage.Unix()))
 	}
@@ -160,11 +161,4 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	c.events.Collect(ch)
 	c.lastEvent.Collect(ch)
-}
-
-func boolValue(b bool) float64 {
-	if b {
-		return 1
-	}
-	return 0
 }

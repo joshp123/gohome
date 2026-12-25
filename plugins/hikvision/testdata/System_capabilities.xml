@@ -108,7 +108,7 @@
 <isSupportConfigFileExport>true</isSupportConfigFileExport>
 <cfgFileSecretKeyLenLimit min="1" max="16"/>
 <isIrreversible>true</isIrreversible>
-<salt>0148c7571d6f16f76eb9916ed113c87d02d601d05a19cf93db7f6b72c8dc0f4d</salt>
+<salt>0000000000000000000000000000000000000000000000000000000000000000</salt>
 <isSupportOnvifInfo>true</isSupportOnvifInfo>
 <isSupportDeviceCertificatesManagement>true</isSupportDeviceCertificatesManagement>
 <isSupportDeviceSelfSignCertExport>true</isSupportDeviceSelfSignCertExport>

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"time"
 
@@ -116,21 +115,6 @@ func supportedCapabilities(body []byte, section string) ([]string, error) {
 		}
 	}
 	return supported, nil
-}
-
-func mergeSorted(lists ...[]string) []string {
-	seen := map[string]bool{}
-	var merged []string
-	for _, list := range lists {
-		for _, item := range list {
-			if !seen[item] {
-				seen[item] = true
-				merged = append(merged, item)
-			}
-		}
-	}
-	sort.Strings(merged)
-	return merged
 }
 
 // parseTarget maps the camera's detection-target word(s) to the fixed vocabulary.

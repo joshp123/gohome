@@ -103,7 +103,7 @@ func (c *Client) playbackPlaylist(at time.Time) (string, error) {
 }
 
 // recordedFrames reads pictures from the recording one at a time, and keeps
-// the last few in memory briefly so a dashboard refresh does not replay them.
+// up to frameCacheSize in memory briefly so a dashboard refresh does not replay them.
 type recordedFrames struct {
 	client *Client
 

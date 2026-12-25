@@ -117,8 +117,7 @@ routes, query string included, to the Hikvision instance in
 clients. The house service must listen on its tailnet address, as configured
 on the house host.
 
-Pictures are fetched on request and shared in memory for at most five seconds,
-then released. Nothing is saved to disk. `Cache-Control: no-store` prevents
+Pictures are fetched on request and reused for at most five seconds. Nothing is saved to disk. `Cache-Control: no-store` prevents
 browser and proxy caching. `X-Snapshot-Captured-At` is UTC RFC 3339 with
 fractional seconds: the time gohome finished fetching the picture, matching
 `GetSnapshot.captured_at`; ISAPI provides no exposure timestamp. Cache hits
@@ -147,8 +146,8 @@ Metrics (Prometheus):
 
 `info` and `detection_enabled` are absent when the last read failed, rather
 than repeating old values. `kind` and `target` come from the fixed
-`EventKind` and `DetectionTarget` vocabularies (`motion`, `other`, ...); no
-camera text or image is ever a label.
+`EventKind` and `DetectionTarget` vocabularies (`motion`, `other`, ...), never
+from camera text.
 
 ## Errors
 - `UNAVAILABLE` with "camera rejected the credentials": the username or
@@ -213,45 +212,24 @@ retains the vendor unit rather than assuming decimal or binary bytes.
 
 The collector adds four authenticated GETs to the four settings GETs per
 scrape. Each uses a Digest challenge plus an authenticated request: 16 HTTP
-requests per 15-second scrape, plus the existing persistent alert stream.
-Live collection of the four status resources completed in under a second.
+requests per 30-second scrape, plus the existing persistent alert stream.
 No cloud API or login is involved. Snapshots remain demand-driven and cached
 for five seconds. The alarm log is read only on request (`ListAlarms`). Capability scans and
 diagnostic dumps are audit operations, never scrape operations.
 
-### API assessment
+### Not exported, and why
 
-| What ISAPI gives | Exported before | Exported now | Left out and why |
-| --- | --- | --- | --- |
-| Identity, firmware, capabilities | Identity and supported events over gRPC; identity metric | Same | Serial/network identifiers stay out of metric labels |
-| Motion and smart detection settings | gRPC settings, enabled metrics | Same | Geometry, arming schedules and encoder/image settings configure behaviour; they are not readings |
-| Device clock, uptime, CPU, memory, reboot count | None | `GetDeviceStatus` and metrics above | No memory unit guess |
-| Disk/NAS status, capacity, free space, access property | None | `GetDeviceStatus` and metrics above | Mount paths, encryption options and format choices are configuration |
-| Recording-track enable, overwrite and schedule flags | None | `GetDeviceStatus` and metrics above | Track description contains configured codec/rate, not measured throughput; GUIDs and schedule tables are configuration |
-| Video sessions | None | Current session count over gRPC and metrics | Client IP addresses identify viewers, not device performance |
-| Main-stream JPEG | `GetSnapshot` | Also cached HTTP JPEG | No periodic pictures or disk archive |
-| Event type, state, time, target, rule/channel | Episode events over gRPC and metrics | Same, plus `active_post_count`, `event_description`, `channel_name` in `CameraEvent` | Transport IP/MAC/port/protocol repeat the configured source; multipart classification/image work belongs to the detection implementation |
-| Temperature, fans, pressure, tamper sensors | None | None | Absent from this camera's `DeviceStatus`; do not synthesise zeros |
-| PTZ/lens/dome wear and face/mixed-target counters | None | None | Generic status includes all-zero fields for unsupported hardware/features on this fixed camera; they are not established measurements |
-| Physical input/output ports | None | None | Live input and output lists are empty |
-| Per-track recording status, HDD SMART status, video-input status, network-interface status, working status | None | None | Probed GETs return 404; `System/Hardware` says `notSupport` |
-| Recorded video archive | None | One picture at a requested second (`GetFrame`, picture routes) | Video stays on the camera; GoHome is not a recorder |
-| Camera logs | None | Alarm lines (`Alarm/motionStart`, `motionStop`) as alarms and metrics | Operation and information lines are API/config audit records, not readings |
-| Diagnostic dump | None | None | Debug text, kernel logs and process/network details are not a stable measurement API; used only to check memory-unit claims |
+- Serial numbers and network identifiers stay out of metric labels, and viewers' IP addresses out of everything: they identify people.
+- PTZ, lens, dome and face counters read all zeros on hardware that lacks them.
+- Temperature, fan and tamper sensors are absent when `DeviceStatus` omits them, never zero.
+- Per-track, SMART, video-input and network status resources can return 404 even when the camera advertises them.
+- Detection geometry, schedules, mount paths and GUIDs are configuration, not readings.
+- The diagnostic dump is debug text, not a stable API.
 
 `CameraEvent.active_post_count` is the camera's notification sequence, not an
 extra event counter. Episode ends retain the latest notification's metadata.
 The stream's inactive-video-loss messages are keep-alives and stay out of
 `WatchEvents`; they already advance the stream's last-message timestamp.
-
-### Evidence and repeatable checks
-
-Sanitised live response shapes are in `testdata/System_status.xml`,
-`ContentMgmt_Storage.xml`, `Streaming_status.xml`, and
-`ContentMgmt_record_tracks.xml`. They carry no camera credentials, client
-addresses, track GUIDs or device serial numbers. Tests cover resource
-failure/recovery, omitted readings, wrong response types and event metadata
-retention; for alarms, pairing and paging.
 
 Sources: [Hikvision ISAPI developer guide](https://raw.githubusercontent.com/loozhengyuan/hikvision-sdk/master/resources/isapi.pdf),
 sections XML_DeviceStatus, XML_hdd, XML_EventNotificationAlert and ContentMgmt

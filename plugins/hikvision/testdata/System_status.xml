@@ -1,17 +1,17 @@
 <DeviceStatus version="2.0">
   <currentDeviceTime>2026-01-01T12:00:00Z</currentDeviceTime>
-  <deviceUpTime>525836</deviceUpTime>
+  <deviceUpTime>100000</deviceUpTime>
   <CPUList>
     <CPU>
-      <cpuDescription>ARM926EJ-Sid(wb) [41069265] revision 5 (ARMv5TEJ)</cpuDescription>
-      <cpuUtilization>67</cpuUtilization>
+      <cpuDescription>Example CPU</cpuDescription>
+      <cpuUtilization>50</cpuUtilization>
     </CPU>
   </CPUList>
   <MemoryList>
     <Memory>
       <memoryDescription>DDR Memory</memoryDescription>
-      <memoryUsage>95</memoryUsage>
-      <memoryAvailable>11324</memoryAvailable>
+      <memoryUsage>80</memoryUsage>
+      <memoryAvailable>20000</memoryAvailable>
     </Memory>
   </MemoryList>
   <CameraList>

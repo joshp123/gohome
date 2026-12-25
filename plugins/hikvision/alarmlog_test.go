@@ -142,6 +142,27 @@ func TestPairAlarms(t *testing.T) {
 	}
 }
 
+// The camera can log one alarm's stop and the next one's start in the same second.
+func TestPairAlarmsInTheSameSecond(t *testing.T) {
+	camera := newFakeCamera(t)
+	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	camera.searches.alarm(base, true)
+	camera.searches.alarm(base.Add(5*time.Second), true)
+	camera.searches.log("log.hikvision.com/Alarm/motionStart/1", base.Add(time.Minute))
+	camera.searches.log("log.hikvision.com/Alarm/motionStop/1", base.Add(time.Minute))
+	alarms, err := camera.client(t, testPassword).ListAlarms(context.Background(), base, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range alarms {
+		got = append(got, fmt.Sprintf("%s for %s", a.Start.Sub(base), a.End.Sub(a.Start)))
+	}
+	if want := "0s for 5s, 5s for 5s, 1m0s for 0s"; strings.Join(got, ", ") != want {
+		t.Fatalf("alarms: %s; want %s", strings.Join(got, ", "), want)
+	}
+}
+
 func TestAlarmLogReadsEveryPage(t *testing.T) {
 	camera := newFakeCamera(t)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -191,10 +212,7 @@ func TestClientOnlyPostsSearches(t *testing.T) {
 }
 
 func TestPlaybackPlaylistKeepsCredentialsInsideTheURL(t *testing.T) {
-	client, err := NewClient(Config{BaseURL: "http://192.0.2.20:85", Username: "agent", Password: "it's@me/' \n:x"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := NewClient(Config{BaseURL: "http://192.0.2.20:85", Username: "agent", Password: "it's@me/' \n:x"})
 	at := time.Date(2000, 1, 1, 12, 0, 7, 0, time.UTC)
 	playlist, err := client.playbackPlaylist(at)
 	if err != nil {

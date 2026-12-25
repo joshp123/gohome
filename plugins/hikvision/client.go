@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,10 @@ const (
 	pathAlertStream            = "/ISAPI/Event/notification/alertStream"
 	pathLogSearch              = "/ISAPI/ContentMgmt/logSearch"
 	pathRecordingSearch        = "/ISAPI/ContentMgmt/search"
+	pathDeviceStatus           = "/ISAPI/System/status"
+	pathStorage                = "/ISAPI/ContentMgmt/Storage"
+	pathStreamingStatus        = "/ISAPI/Streaming/status"
+	pathRecordingTracks        = "/ISAPI/ContentMgmt/record/tracks"
 	readTimeout                = 10 * time.Second
 	maxXMLResponseBytes        = 1 << 20
 	maxSnapshotBytes           = 8 << 20
@@ -48,12 +53,9 @@ type Client struct {
 	credentialsRejectedAt time.Time
 }
 
-func NewClient(cfg Config) (*Client, error) {
-	if cfg.BaseURL == "" || cfg.Username == "" || cfg.Password == "" {
-		return nil, fmt.Errorf("hikvision base_url, username and password are required")
-	}
+func NewClient(cfg Config) *Client {
 	return &Client{
-		baseURL:    strings.TrimRight(cfg.BaseURL, "/"),
+		baseURL:    cfg.BaseURL,
 		username:   cfg.Username,
 		password:   cfg.Password,
 		readClient: &http.Client{Timeout: readTimeout},
@@ -63,7 +65,7 @@ func NewClient(cfg Config) (*Client, error) {
 			DialContext:           (&net.Dialer{Timeout: readTimeout}).DialContext,
 			ResponseHeaderTimeout: readTimeout,
 		}},
-	}, nil
+	}
 }
 
 // searchPaths are the only resources the client POSTs to. Both are searches.
@@ -246,7 +248,9 @@ func (c *Client) SupportedEvents(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", pathSystemCapabilities, err)
 	}
-	return mergeSorted(events, smart), nil
+	supported := append(events, smart...)
+	slices.Sort(supported)
+	return slices.Compact(supported), nil
 }
 
 // Snapshot returns one JPEG from the main stream.

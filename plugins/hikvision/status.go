@@ -5,13 +5,6 @@ import (
 	"encoding/xml"
 )
 
-const (
-	pathDeviceStatus    = "/ISAPI/System/status"
-	pathStorage         = "/ISAPI/ContentMgmt/Storage"
-	pathStreamingStatus = "/ISAPI/Streaming/status"
-	pathRecordingTracks = "/ISAPI/ContentMgmt/record/tracks"
-)
-
 type deviceStatusXML struct {
 	XMLName     xml.Name `xml:"DeviceStatus"`
 	CurrentTime string   `xml:"currentDeviceTime"`
@@ -62,16 +55,19 @@ func (c *Client) DeviceStatus(ctx context.Context) (deviceStatusXML, error) {
 	err := c.getXML(ctx, pathDeviceStatus, &value)
 	return value, err
 }
+
 func (c *Client) Storage(ctx context.Context) (storageXML, error) {
 	var value storageXML
 	err := c.getXML(ctx, pathStorage, &value)
 	return value, err
 }
+
 func (c *Client) StreamingStatus(ctx context.Context) (streamingStatusXML, error) {
 	var value streamingStatusXML
 	err := c.getXML(ctx, pathStreamingStatus, &value)
 	return value, err
 }
+
 func (c *Client) RecordingTracks(ctx context.Context) (recordingTracksXML, error) {
 	var value recordingTracksXML
 	err := c.getXML(ctx, pathRecordingTracks, &value)

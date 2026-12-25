@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/joshp123/gohome/internal/core"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -41,7 +42,7 @@ func collectStatusMetrics(ctx context.Context, client *Client, ch chan<- prometh
 		}
 	}
 	success := func(resource string, err error) bool {
-		emit("read_success", boolValue(err == nil), resource)
+		emit("read_success", core.BoolMetricValue(err == nil), resource)
 		if err != nil {
 			log.Printf("hikvision %s read failed: %v", resource, err)
 		}
@@ -86,7 +87,7 @@ func collectStatusMetrics(ctx context.Context, client *Client, ch chan<- prometh
 		for _, track := range tracks.Tracks {
 			for name, value := range map[string]*bool{"recording_enabled": track.Enabled, "recording_loop_enabled": track.Loop, "recording_schedule_enabled": track.ScheduleEnabled} {
 				if value != nil {
-					emit(name, boolValue(*value), track.ID)
+					emit(name, core.BoolMetricValue(*value), track.ID)
 				}
 			}
 		}

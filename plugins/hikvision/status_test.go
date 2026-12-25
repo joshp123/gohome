@@ -30,10 +30,10 @@ func TestDeviceStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.Device.GetUptimeSeconds() != 525836 || response.Device.Cpus[0].GetUsagePercent() != 67 || response.Device.Memory[0].GetUsageRaw() != 95 || response.Device.Memory[0].GetAvailableRaw() != 11324 {
+	if response.Device.GetUptimeSeconds() != 100000 || response.Device.Cpus[0].GetUsagePercent() != 50 || response.Device.Memory[0].GetUsageRaw() != 80 || response.Device.Memory[0].GetAvailableRaw() != 20000 {
 		t.Fatalf("device: %v", response.Device)
 	}
-	if len(response.Storage) != 1 || response.Storage[0].GetCapacityMegabytes() != 119008 || response.Storage[0].GetFreeMegabytes() != 27648 || response.Storage[0].Status != "ok" {
+	if len(response.Storage) != 1 || response.Storage[0].GetCapacityMegabytes() != 100000 || response.Storage[0].GetFreeMegabytes() != 40000 || response.Storage[0].Status != "ok" {
 		t.Fatalf("storage: %v", response.Storage)
 	}
 	if response.GetStreamingSessions() != 1 || len(response.RecordingTracks) != 2 || !response.RecordingTracks[0].GetLoopEnabled() || response.RecordingTracks[1].GetScheduleEnabled() {

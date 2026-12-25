@@ -32,11 +32,7 @@ func NewPlugin(cfg *hikvisionv1.HikvisionConfig) (Plugin, bool) {
 	if err != nil {
 		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true
 	}
-	client, err := NewClient(runtimeCfg)
-	if err != nil {
-		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true
-	}
-	plugin := newPlugin(client)
+	plugin := newPlugin(NewClient(runtimeCfg))
 	go plugin.stream.Run(context.Background())
 	return plugin, true
 }

@@ -14,13 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joshp123/gohome/internal/core"
 	hikvisionv1 "github.com/joshp123/gohome/proto/gen/plugins/hikvision/v1"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )
 
 // testdata/ holds responses in the shape a Hikvision AcuSense camera sends,
-// with fictional identity, addresses, times and detection settings.
+// with fictional identity, addresses, times, readings and detection settings.
 
 const testUsername, testPassword = "agent", "correct horse"
 
@@ -68,11 +69,7 @@ func newFakeCamera(t *testing.T) *fakeCamera {
 
 func (c *fakeCamera) client(t *testing.T, password string) *Client {
 	t.Helper()
-	client, err := NewClient(Config{BaseURL: c.server.URL, Username: testUsername, Password: password})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return client
+	return NewClient(Config{BaseURL: c.server.URL, Username: testUsername, Password: password})
 }
 
 func (c *fakeCamera) serve(w http.ResponseWriter, r *http.Request) {
@@ -310,6 +307,7 @@ func TestLostStreamDoesNotClaimEventsEnded(t *testing.T) {
 		t.Fatalf("start: %+v", start)
 	}
 
+	_ = camera.server.Listener.Close() // or gohome could be connected again before the checks below
 	camera.server.CloseClientConnections()
 	select {
 	case event, open := <-sub.events:
@@ -478,7 +476,7 @@ func TestFailedReadRemovesSettings(t *testing.T) {
 	for _, available := range []bool{true, false, true} {
 		camera.unavailable.Store(!available)
 		families := gather(t, plugin.metrics)
-		if got := metricValue(families, "gohome_hikvision_scrape_success", nil); got != boolValue(available) {
+		if got := metricValue(families, "gohome_hikvision_scrape_success", nil); got != core.BoolMetricValue(available) {
 			t.Fatalf("available=%v: scrape_success=%v", available, got)
 		}
 		_, hasInfo := families["gohome_hikvision_info"]

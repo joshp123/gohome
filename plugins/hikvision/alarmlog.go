@@ -160,21 +160,32 @@ func (a *alarm) state() hikvisionv1.EventState {
 // pairAlarms turns log lines, oldest first, into alarms, oldest first. A stop
 // ends the latest open alarm of its type and channel. A stop whose start is
 // not among the lines is left out.
+//
+// When one alarm stops in the second that the next one starts, the start comes
+// first here, because an alarm can also start and stop within one second. So a
+// stop in the second of a start that replaced an open alarm ends that earlier
+// alarm.
 func pairAlarms(entries []alarmLogEntry) []*alarm {
 	var alarms []*alarm
-	open := map[string]*alarm{}
+	open, replaced := map[string]*alarm{}, map[string]*alarm{}
 	for _, entry := range entries {
 		slot := entry.alarmType + "/" + strconv.FormatUint(uint64(entry.channel), 10)
 		if entry.starts {
 			a := &alarm{Kind: alarmKind(entry.alarmType), AlarmType: entry.alarmType, LogType: entry.logType,
 				Channel: entry.channel, Start: entry.at}
 			alarms = append(alarms, a)
-			open[slot] = a
+			open[slot], replaced[slot] = a, open[slot]
+			continue
+		}
+		if earlier := replaced[slot]; earlier != nil && entry.at.Equal(open[slot].Start) {
+			earlier.End = entry.at
+			delete(replaced, slot)
 			continue
 		}
 		if a := open[slot]; a != nil && !entry.at.Before(a.Start) {
 			a.End = entry.at
 			delete(open, slot)
+			delete(replaced, slot)
 		}
 	}
 	return alarms

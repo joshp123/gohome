@@ -17,15 +17,9 @@ type Config struct {
 
 // ConfigFromProto reads the credentials file named in the config.
 func ConfigFromProto(cfg *hikvisionv1.HikvisionConfig) (Config, error) {
-	if cfg == nil {
-		return Config{}, fmt.Errorf("hikvision config is required")
-	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseUrl), "/")
 	if baseURL == "" {
 		return Config{}, fmt.Errorf("hikvision base_url is required")
-	}
-	if cfg.CredentialsFile == "" {
-		return Config{}, fmt.Errorf("hikvision credentials_file is required")
 	}
 	raw, err := os.ReadFile(cfg.CredentialsFile)
 	if err != nil {

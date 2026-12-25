@@ -36,10 +36,7 @@ func (p Plugin) RegisterHTTP(mux *http.ServeMux) {
 	var jpeg []byte
 	var capturedAt time.Time
 	mux.HandleFunc(snapshotEndpoint, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		if !readRequest(w, r) {
 			return
 		}
 		if p.client == nil {
@@ -49,8 +46,6 @@ func (p Plugin) RegisterHTTP(mux *http.ServeMux) {
 		// Serialize refreshes so simultaneous dashboard loads share one read.
 		mu.Lock()
 		if time.Since(capturedAt) >= snapshotCacheDuration {
-			jpeg = nil
-			capturedAt = time.Time{}
 			ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 			picture, err := p.client.Snapshot(ctx)
 			cancel()
@@ -62,15 +57,6 @@ func (p Plugin) RegisterHTTP(mux *http.ServeMux) {
 			}
 			jpeg = picture
 			capturedAt = time.Now().UTC()
-			expiresPicture := capturedAt
-			time.AfterFunc(snapshotCacheDuration, func() {
-				mu.Lock()
-				defer mu.Unlock()
-				if capturedAt.Equal(expiresPicture) {
-					jpeg = nil
-					capturedAt = time.Time{}
-				}
-			})
 		}
 		picture, taken := jpeg, capturedAt
 		mu.Unlock()
