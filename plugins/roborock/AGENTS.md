@@ -112,9 +112,6 @@ Fields:
 - `roborock.device_ip_overrides` (optional; map of device_id -> LAN IP to skip UDP discovery)
 - `roborock.segment_names` (optional; map of segment_id -> room label)
   - Required when controlling a vacuum over Tailscale subnet routing (broadcast discovery won’t cross subnets)
-- `roborock.default_profile` (optional; default fan/mop/repeat profile)
-  - If unset, GoHome tries to derive defaults from the active Roborock schedule (`get_timer`).
-  - If the schedule is missing/unreadable, falls back to `default_profile`.
 
 Bootstrap JSON schema:
 ```json
@@ -271,7 +268,7 @@ Written by AI on 2026.11.08 by model gpt-6-astra.
 | Saved map names, IDs, dates and backups | Not exposed | ListSavedMaps | Does not load a floor: that changes device state |
 | Obstacle photos | Not exposed | No photos available on the tested Qrevo S | Structured-light model; observed marker has an empty photo ID. No dummy photo endpoint |
 | Per-room cleaning sequence and custom modes | Not exposed | No readings available: both returned empty lists | Room configuration is not a per-room cleaning record |
-| DND/charging timers, schedules, voice, LEDs, locale | Some control methods/default-profile reads | Status flags retained | UI and schedule configuration, not sensor history; no settings changed |
+| DND/charging timers, schedules, voice, LEDs, locale | Some control methods | Status flags retained | UI and schedule configuration, not sensor history; no settings changed |
 | Cleaning estimate internals | Not exposed | Not promoted to measurements | Idle response contains zero estimates and undocumented rate units; not measured cleaning data |
 | msg_seq, msg_ver, lab/debug flags, feature masks, distance_off, kct, subdivision_sets, camera_status | Discarded | Not promoted to measurements | Protocol bookkeeping, capabilities or undocumented firmware configuration; camera_status alone does not prove camera hardware |
 | get_dock_info, get_mop_motor_status, get_wash_towel_params | Not used | Not polled | This model returns unknown_method |
