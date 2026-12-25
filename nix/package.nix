@@ -1,17 +1,12 @@
-{ lib, buildGoModule, protobuf, protoc-gen-go, protoc-gen-go-grpc, version, buildTags ? [ ], buildCommit ? "unknown" }:
+{ lib, buildGoModule, protobuf, protoc-gen-go, protoc-gen-go-grpc, buildTags ? [ ], buildCommit ? "unknown" }:
 
+let
+  version = "0.1.0";
+in
 buildGoModule {
   pname = "gohome";
   inherit version;
-  src = lib.cleanSourceWith {
-    src = ../.;
-    filter = path: type:
-      let
-        rel = lib.removePrefix (toString ../.) (toString path);
-      in
-      lib.cleanSourceFilter path type
-      && !(lib.hasPrefix "/vendor" rel);
-  };
+  src = ../.;
   vendorHash = "sha256-ZQi0nzzp/sUnqUGlTWjCOlMfjTfWWP4N1VOQhwViXYo=";
   nativeBuildInputs = [
     protobuf

@@ -12,7 +12,6 @@ let
   pluginTags = map (name: "gohome_plugin_${name}") enabledPlugins;
 
   gohomePkg = pkgs.callPackage ./package.nix {
-    version = cfg.packageVersion;
     buildTags = pluginTags;
     buildCommit =
       if config.system.configurationRevision == null
@@ -217,12 +216,6 @@ in
   options.services.gohome = {
     enable = mkEnableOption "GoHome";
 
-    packageVersion = mkOption {
-      type = types.str;
-      default = "0.1.0";
-      description = "GoHome package version";
-    };
-
     listenAddress = mkOption {
       type = types.str;
       default = "0.0.0.0";
@@ -259,12 +252,6 @@ in
         (host:port). VictoriaMetrics here scrapes their metrics from it with the labels
         they would have here.
       '';
-    };
-
-    grafanaEnvFile = mkOption {
-      type = types.nullOr types.path;
-      default = null;
-      description = "Optional EnvironmentFile for Grafana overrides (e.g., GF_SERVER_DOMAIN/GF_SERVER_ROOT_URL) to avoid committing tailnet URLs.";
     };
 
     oauth = {

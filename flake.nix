@@ -13,7 +13,6 @@
       in
       {
         packages.default = pkgs.callPackage ./nix/package.nix {
-          version = "0.1.0";
           buildTags = [ "gohome_plugin_tado" ];
           buildCommit = self.rev or "dirty";
         };

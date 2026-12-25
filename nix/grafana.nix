@@ -33,7 +33,7 @@ EOF
 in
 {
   config = mkIf (cfg.enable && cfg.monitoring.enable) {
-    systemd.services.gohome-grafana-env = mkIf (cfg.grafanaEnvFile == null && cfg.tailscale.enable) {
+    systemd.services.gohome-grafana-env = mkIf cfg.tailscale.enable {
       description = "Generate Grafana env from Tailscale MagicDNS";
       after = [ "tailscaled.service" ];
       wants = [ "tailscaled.service" ];
@@ -47,7 +47,7 @@ in
       };
     };
     # ...and restarts Grafana to read the new address.
-    systemd.services.grafana.restartTriggers = mkIf (cfg.grafanaEnvFile == null && cfg.tailscale.enable) [ grafanaEnvScript ];
+    systemd.services.grafana.restartTriggers = mkIf cfg.tailscale.enable [ grafanaEnvScript ];
 
     services.grafana = {
       enable = true;
@@ -100,10 +100,7 @@ in
       enable = true;
     };
 
-    systemd.services.grafana.serviceConfig.EnvironmentFile = mkMerge [
-      (mkIf (cfg.grafanaEnvFile != null) [ cfg.grafanaEnvFile ])
-      (mkIf (cfg.grafanaEnvFile == null && cfg.tailscale.enable) [ grafanaEnvPath ])
-    ];
+    systemd.services.grafana.serviceConfig.EnvironmentFile = mkIf cfg.tailscale.enable [ grafanaEnvPath ];
 
     systemd.tmpfiles.rules = mkAfter [
       "r /var/lib/grafana/data/grafana.db - - - -"
