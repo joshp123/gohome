@@ -3,7 +3,6 @@ package core
 import (
 	"net/http"
 
-	"github.com/joshp123/gohome/internal/oauth"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 )
@@ -30,7 +29,6 @@ type Plugin interface {
 	ID() string
 	Manifest() Manifest
 	AgentsMD() string
-	OAuthDeclaration() oauth.Declaration
 	RegisterGRPC(*grpc.Server)
 	Collectors() []prometheus.Collector
 	Health() HealthStatus

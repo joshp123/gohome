@@ -4,7 +4,6 @@ import (
 	_ "embed"
 
 	"github.com/joshp123/gohome/internal/core"
-	"github.com/joshp123/gohome/internal/oauth"
 	sonosv1 "github.com/joshp123/gohome/proto/gen/plugins/sonos/v1"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
@@ -48,8 +47,6 @@ func (p Plugin) Manifest() core.Manifest {
 }
 
 func (p Plugin) AgentsMD() string { return agentsMD }
-
-func (p Plugin) OAuthDeclaration() oauth.Declaration { return oauth.Declaration{} }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
 	sonosv1.RegisterSonosServiceServer(server, &service{client: p.client})

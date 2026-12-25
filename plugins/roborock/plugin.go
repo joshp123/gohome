@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/joshp123/gohome/internal/core"
-	"github.com/joshp123/gohome/internal/oauth"
 	roborockv1 "github.com/joshp123/gohome/proto/gen/plugins/roborock/v1"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
@@ -71,10 +70,6 @@ func (p Plugin) Manifest() core.Manifest {
 
 func (p Plugin) AgentsMD() string {
 	return agentsMD
-}
-
-func (p Plugin) OAuthDeclaration() oauth.Declaration {
-	return oauth.Declaration{Provider: "roborock"}
 }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
