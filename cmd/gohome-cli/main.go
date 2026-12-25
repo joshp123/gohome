@@ -2,24 +2,90 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os"
-	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/fullstorydev/grpcurl"
 	"github.com/jhump/protoreflect/grpcreflect"
-	"github.com/joshp123/gohome/internal/config"
+	"github.com/joshp123/gohome/internal/node"
 	"github.com/joshp123/gohome/internal/render"
 	registryv1 "github.com/joshp123/gohome/proto/gen/registry/v1"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
+
+const requestTimeout = 15 * time.Second
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	flags := flag.NewFlagSet("gohome-cli", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	jsonOutput := flags.Bool("json", false, "")
+	addrs := flags.String("addrs", "", "")
+	err := flags.Parse(args)
+	args = flags.Args()
+
+	format := render.FormatText
+	if *jsonOutput {
+		format = render.FormatJSON
+	}
+	out := render.NewRenderer(os.Stdout, os.Stderr, format)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		writeRootUsage(out)
+		return render.ExitOK
+	case err != nil:
+		out.WriteError("gohome-cli", err, render.ExitUsageError)
+		return render.ExitUsageError
+	case len(args) == 0:
+		writeRootUsage(out)
+		return render.ExitUsageError
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	addresses := node.Addresses(*addrs)
+	switch args[0] {
+	case "plugins":
+		err = pluginsCommand(ctx, out, addresses, args[1:])
+	case "services":
+		err = listServices(ctx, out, addresses, args[1:])
+	case "methods":
+		err = listMethods(ctx, out, addresses, args[1:])
+	case "call":
+		err = callMethod(ctx, out, addresses, args[1:])
+	default:
+		index := slices.IndexFunc(deviceCommands, func(command deviceCommand) bool { return command.name == args[0] })
+		if index < 0 {
+			err = usageErrorf("unknown command; gohome-cli --help lists them")
+		} else {
+			err = deviceCommands[index].run(ctx, out, addresses, args[1:])
+		}
+	}
+	code := exitCode(err)
+	if err != nil {
+		out.WriteError(strings.Join(args[:min(2, len(args))], " "), err, code)
+	}
+	return code
+}
+
+func pluginsCommand(ctx context.Context, out render.Renderer, addresses, args []string) error {
+	switch {
+	case len(args) == 1 && args[0] == "list":
+		return listPlugins(out, addresses)
+	case len(args) == 2 && args[0] == "describe":
+		return describePlugin(ctx, out, addresses, args[1])
+	default:
+		return usageErrorf("usage: plugins <list | describe <plugin_id>>")
+	}
+}
 
 type pluginNodeEntry struct {
 	Node        string `json:"node"`
@@ -29,513 +95,203 @@ type pluginNodeEntry struct {
 	Status      string `json:"status"`
 }
 
-func main() {
-	os.Exit(run(os.Args[1:]))
-}
-
-func run(args []string) int {
-	jsonOutput := false
-	addrsFlag := ""
-	for len(args) > 0 {
-		switch {
-		case args[0] == "-h" || args[0] == "--help":
-			out := render.NewRenderer(os.Stdout, os.Stderr, render.FormatText)
-			writeRootUsage(out)
-			return render.ExitOK
-		case args[0] == "--json":
-			jsonOutput = true
-			args = args[1:]
-		case args[0] == "--addrs" && len(args) > 1:
-			addrsFlag = args[1]
-			args = args[2:]
-		case strings.HasPrefix(args[0], "--addrs="):
-			addrsFlag = strings.TrimPrefix(args[0], "--addrs=")
-			args = args[1:]
-		default:
-			goto parsed
-		}
-	}
-
-parsed:
-	format := render.FormatText
-	if jsonOutput {
-		format = render.FormatJSON
-	}
-	out := render.NewRenderer(os.Stdout, os.Stderr, format)
-
-	if len(args) == 0 {
-		writeRootUsage(out)
-		return render.ExitUsageError
-	}
-
-	addrs := resolveAddrs(addrsFlag)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	switch args[0] {
-	case "plugins":
-		return pluginsCmd(ctx, out, addrs, args[1:])
-	case "services":
-		return servicesCmd(ctx, out, addrs)
-	case "methods":
-		return methodsCmd(ctx, out, addrs, args[1:])
-	case "call":
-		return callCmd(ctx, out, addrs[0], args[1:])
-	case "tado":
-		return withPluginConn(ctx, out, addrs, "tado", func(conn *grpc.ClientConn) int {
-			return tadoCmd(ctx, conn, out, args[1:])
-		})
-	case "roborock":
-		return withPluginConn(ctx, out, addrs, "roborock", func(conn *grpc.ClientConn) int {
-			return roborockCmd(ctx, conn, out, args[1:])
-		})
-	case "airgradient":
-		return withPluginConn(ctx, out, addrs, "airgradient", func(conn *grpc.ClientConn) int {
-			return airgradientCmd(ctx, conn, out, args[1:])
-		})
-	case "hikvision":
-		return withPluginConn(ctx, out, addrs, "hikvision", func(conn *grpc.ClientConn) int {
-			return hikvisionCmd(ctx, conn, out, args[1:])
-		})
-	case "p1":
-		return withPluginConn(ctx, out, addrs, "p1_homewizard", func(conn *grpc.ClientConn) int {
-			return p1Cmd(ctx, conn, out, args[1:])
-		})
-	case "weheat":
-		return withPluginConn(ctx, out, addrs, "weheat", func(conn *grpc.ClientConn) int {
-			return weheatCmd(ctx, conn, out, args[1:])
-		})
-	case "daikin":
-		return withPluginConn(ctx, out, addrs, "daikin", func(conn *grpc.ClientConn) int {
-			return daikinCmd(ctx, conn, out, args[1:])
-		})
-	case "growatt":
-		return withPluginConn(ctx, out, addrs, "growatt", func(conn *grpc.ClientConn) int {
-			return growattCmd(ctx, conn, out, args[1:])
-		})
-	case "shelly":
-		return withPluginConn(ctx, out, addrs, "shelly", func(conn *grpc.ClientConn) int {
-			return shellyCmd(ctx, conn, out, args[1:])
-		})
-	case "sonos":
-		return withPluginConn(ctx, out, addrs, "sonos", func(conn *grpc.ClientConn) int {
-			return sonosCmd(ctx, conn, out, args[1:])
-		})
-	case "casambi":
-		return withPluginConn(ctx, out, addrs, "casambi", func(conn *grpc.ClientConn) int {
-			return casambiCmd(ctx, conn, out, args[1:])
-		})
-	case "brother":
-		return withPluginConn(ctx, out, addrs, "brother", func(conn *grpc.ClientConn) int {
-			return brotherCmd(ctx, conn, out, args[1:])
-		})
-	case "unifi":
-		return withPluginConn(ctx, out, addrs, "unifi", func(conn *grpc.ClientConn) int {
-			return unifiCmd(ctx, conn, out, args[1:])
-		})
-	case "lgtv":
-		return withPluginConn(ctx, out, addrs, "lgtv", func(conn *grpc.ClientConn) int {
-			return lgtvCmd(ctx, conn, out, args[1:])
-		})
-	case "internet":
-		return withPluginConn(ctx, out, addrs, "internet", func(conn *grpc.ClientConn) int {
-			return internetCmd(ctx, conn, out, args[1:])
-		})
-	default:
-		out.WriteError("gohome-cli", fmt.Errorf("unknown command %q", args[0]), render.ExitUsageError)
-		writeRootUsage(out)
-		return render.ExitUsageError
-	}
-}
-
-func withPluginConn(ctx context.Context, out render.Renderer, addrs []string, pluginID string, fn func(*grpc.ClientConn) int) int {
-	conn, err := dialPluginNode(ctx, addrs, pluginID)
-	if err != nil {
-		out.WriteError(pluginID, err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	defer func() { _ = conn.Close() }()
-	return fn(conn)
-}
-
-func dialPluginNode(ctx context.Context, addrs []string, pluginID string) (*grpc.ClientConn, error) {
-	if len(addrs) == 1 {
-		return dialNode(ctx, addrs[0])
-	}
-	var lastErr error
-	for _, addr := range addrs {
-		conn, err := dialNode(ctx, addr)
+// listPlugins prints what it found and still fails when a node did not answer, because its plugins are missing.
+func listPlugins(out render.Renderer, addresses []string) error {
+	entries := []pluginNodeEntry{}
+	var failures []error
+	for _, address := range addresses {
+		n, err := node.Connect(address)
 		if err != nil {
-			lastErr = fmt.Errorf("%s: %w", addr, err)
+			failures = append(failures, err)
 			continue
 		}
-		client := registryv1.NewRegistryClient(conn)
-		resp, err := client.ListPlugins(ctx, &registryv1.ListPluginsRequest{})
-		if err != nil {
-			_ = conn.Close()
-			lastErr = fmt.Errorf("%s: %w", addr, err)
-			continue
+		_ = n.Conn.Close()
+		for _, plugin := range n.Plugins {
+			entries = append(entries, pluginNodeEntry{
+				Node:        address,
+				PluginID:    plugin.GetPluginId(),
+				DisplayName: plugin.GetDisplayName(),
+				Version:     plugin.GetVersion(),
+				Status:      plugin.GetStatus(),
+			})
 		}
-		for _, plugin := range resp.GetPlugins() {
-			if strings.EqualFold(plugin.GetPluginId(), pluginID) {
-				return conn, nil
-			}
-		}
-		_ = conn.Close()
 	}
-	if lastErr != nil {
-		return nil, fmt.Errorf("plugin %q not found on %v (last error: %w)", pluginID, addrs, lastErr)
+	slices.SortStableFunc(entries, func(a, b pluginNodeEntry) int { return strings.Compare(a.PluginID, b.PluginID) })
+	if len(failures) == len(addresses) {
+		return errors.Join(failures...)
 	}
-	return nil, fmt.Errorf("plugin %q not hosted on any configured node (%v)", pluginID, addrs)
-}
-
-func dialNode(ctx context.Context, addr string) (*grpc.ClientConn, error) {
-	return grpcurl.BlockingDial(ctx, "tcp", addr, insecure.NewCredentials())
-}
-
-func pluginsCmd(ctx context.Context, out render.Renderer, addrs []string, args []string) int {
-	if len(args) < 1 {
-		out.WriteHelp("gohome-cli plugins <list|describe <plugin_id>>", nil)
-		return render.ExitUsageError
-	}
-
-	switch args[0] {
-	case "list":
-		var entries []pluginNodeEntry
-		var dialErrors []string
-		for _, addr := range addrs {
-			conn, err := dialNode(ctx, addr)
-			if err != nil {
-				dialErrors = append(dialErrors, fmt.Sprintf("%s: %v", addr, err))
-				continue
-			}
-			client := registryv1.NewRegistryClient(conn)
-			resp, err := client.ListPlugins(ctx, &registryv1.ListPluginsRequest{})
-			_ = conn.Close()
-			if err != nil {
-				dialErrors = append(dialErrors, fmt.Sprintf("%s: %v", addr, err))
-				continue
-			}
-			for _, plugin := range resp.GetPlugins() {
-				entries = append(entries, pluginNodeEntry{
-					Node:        addr,
-					PluginID:    plugin.GetPluginId(),
-					DisplayName: plugin.GetDisplayName(),
-					Version:     plugin.GetVersion(),
-					Status:      plugin.GetStatus(),
-				})
-			}
-		}
-		if len(entries) == 0 && len(dialErrors) > 0 {
-			out.WriteError("plugins list", fmt.Errorf("%s", strings.Join(dialErrors, "; ")), render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			if entries[i].PluginID == entries[j].PluginID {
-				return entries[i].Node < entries[j].Node
-			}
-			return entries[i].PluginID < entries[j].PluginID
-		})
-		if out.Format == render.FormatJSON {
-			_ = out.WriteJSON(entries)
-			return render.ExitOK
-		}
-		rows := make([][]string, 0, len(entries))
+	if out.Format == render.FormatJSON {
+		_ = out.WriteJSON(entries)
+	} else {
+		var rows [][]string
 		for _, e := range entries {
 			rows = append(rows, []string{e.PluginID, e.DisplayName, e.Status, e.Node})
 		}
 		_ = out.WriteTable([]string{"PLUGIN", "NAME", "STATUS", "NODE"}, rows)
-		return render.ExitOK
-
-	case "describe":
-		if len(args) < 2 {
-			out.WriteError("plugins describe", fmt.Errorf("missing plugin id"), render.ExitUsageError)
-			return render.ExitUsageError
-		}
-		pluginID := args[1]
-		return withPluginConn(ctx, out, addrs, pluginID, func(conn *grpc.ClientConn) int {
-			client := registryv1.NewRegistryClient(conn)
-			resp, err := client.DescribePlugin(ctx, &registryv1.DescribePluginRequest{PluginId: pluginID})
-			if err != nil {
-				out.WriteError("describe plugin", err, render.ExitRuntimeError)
-				return render.ExitRuntimeError
-			}
-			if resp.Plugin == nil {
-				out.WriteError("describe plugin", fmt.Errorf("plugin %q not found", pluginID), render.ExitRuntimeError)
-				return render.ExitRuntimeError
-			}
-			if out.Format == render.FormatJSON {
-				_ = out.WriteProto(resp.Plugin)
-				return render.ExitOK
-			}
-			pairs := []render.KeyValue{
-				{Key: "id", Value: resp.Plugin.GetPluginId()},
-				{Key: "name", Value: resp.Plugin.GetDisplayName()},
-				{Key: "version", Value: resp.Plugin.GetVersion()},
-				{Key: "status", Value: resp.Plugin.GetStatus()},
-			}
-			if resp.Plugin.GetHealthMessage() != "" {
-				pairs = append(pairs, render.KeyValue{Key: "health", Value: resp.Plugin.GetHealthMessage()})
-			}
-			if resp.Plugin.LastSuccess != nil {
-				pairs = append(pairs, render.KeyValue{Key: "last_success", Value: resp.Plugin.LastSuccess.AsTime().Format(time.RFC3339)})
-			}
-			if len(resp.Plugin.Services) > 0 {
-				pairs = append(pairs, render.KeyValue{Key: "services", Value: strings.Join(resp.Plugin.Services, ", ")})
-			}
-			_ = out.WriteKeyValues(pairs)
-			if resp.Plugin.GetAgentsMd() != "" {
-				_ = out.WriteLine("")
-				_ = out.WriteLine(resp.Plugin.GetAgentsMd())
-			}
-			return render.ExitOK
-		})
-	default:
-		out.WriteHelp("gohome-cli plugins <list|describe <plugin_id>>", nil)
-		return render.ExitUsageError
 	}
+	return errors.Join(failures...)
 }
 
-func servicesCmd(ctx context.Context, out render.Renderer, addrs []string) int {
-	rows := make([][]string, 0)
-	type svcEntry struct {
+func describePlugin(ctx context.Context, out render.Renderer, addresses []string, pluginID string) error {
+	n, err := node.ConnectToPlugin(addresses, pluginID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = n.Conn.Close() }()
+	reply, err := registryv1.NewRegistryClient(n.Conn).DescribePlugin(ctx, &registryv1.DescribePluginRequest{PluginId: pluginID})
+	if err != nil {
+		return err
+	}
+	plugin := reply.GetPlugin()
+	return showReply(out, plugin, nil, func(out render.Renderer, plugin *registryv1.PluginDescriptor) error {
+		var f fieldList
+		f.add("id", "%s", plugin.GetPluginId())
+		f.add("name", "%s", plugin.GetDisplayName())
+		f.add("version", "%s", plugin.GetVersion())
+		f.add("status", "%s", plugin.GetStatus())
+		f.addText("health", plugin.GetHealthMessage())
+		if plugin.GetLastSuccess() != nil {
+			f.add("last_success", "%s", plugin.GetLastSuccess().AsTime().Format(time.RFC3339))
+		}
+		f.addText("services", strings.Join(plugin.GetServices(), ", "))
+		_ = out.WriteKeyValues(f)
+		if plugin.GetAgentsMd() != "" {
+			_ = out.WriteLine("\n" + plugin.GetAgentsMd())
+		}
+		return nil
+	})
+}
+
+// listServices, like listPlugins, prints what it found and still fails when a node did not answer.
+func listServices(ctx context.Context, out render.Renderer, addresses, args []string) error {
+	if len(args) > 0 {
+		return usageErrorf("services takes no arguments")
+	}
+	type serviceEntry struct {
 		Node    string `json:"node"`
 		Service string `json:"service"`
 	}
-	var entries []svcEntry
-	for _, addr := range addrs {
-		conn, err := dialNode(ctx, addr)
+	var entries []serviceEntry
+	var rows [][]string
+	var failures []error
+	for _, address := range addresses {
+		n, err := node.Connect(address)
 		if err != nil {
+			failures = append(failures, err)
 			continue
 		}
-		descSource := reflectionSource(ctx, conn)
-		services, err := grpcurl.ListServices(descSource)
-		_ = conn.Close()
+		services, err := grpcurl.ListServices(reflectionSource(ctx, n))
+		_ = n.Conn.Close()
 		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", address, err))
 			continue
 		}
-		for _, svc := range services {
-			entries = append(entries, svcEntry{Node: addr, Service: svc})
-			rows = append(rows, []string{svc, addr})
+		for _, service := range services {
+			entries = append(entries, serviceEntry{Node: address, Service: service})
+			rows = append(rows, []string{service, address})
 		}
 	}
 	if len(entries) == 0 {
-		out.WriteError("services", fmt.Errorf("no services discovered on %v", addrs), render.ExitRuntimeError)
-		return render.ExitRuntimeError
+		return errors.Join(failures...)
 	}
 	if out.Format == render.FormatJSON {
 		_ = out.WriteJSON(entries)
-		return render.ExitOK
-	}
-	_ = out.WriteTable([]string{"SERVICE", "NODE"}, rows)
-	return render.ExitOK
-}
-
-func methodsCmd(ctx context.Context, out render.Renderer, addrs []string, args []string) int {
-	if len(args) < 1 {
-		out.WriteError("methods", fmt.Errorf("missing service name"), render.ExitUsageError)
-		return render.ExitUsageError
-	}
-	serviceName := args[0]
-	for _, addr := range addrs {
-		conn, err := dialNode(ctx, addr)
-		if err != nil {
-			continue
-		}
-		descSource := reflectionSource(ctx, conn)
-		methods, err := grpcurl.ListMethods(descSource, serviceName)
-		_ = conn.Close()
-		if err != nil {
-			continue
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteJSON(methods)
-			return render.ExitOK
-		}
-		for _, method := range methods {
-			_ = out.WriteLine(method)
-		}
-		return render.ExitOK
-	}
-	out.WriteError("methods", fmt.Errorf("service %q not found on %v", serviceName, addrs), render.ExitRuntimeError)
-	return render.ExitRuntimeError
-}
-
-func callCmd(ctx context.Context, out render.Renderer, addr string, args []string) int {
-	flags := flag.NewFlagSet("call", flag.ContinueOnError)
-	data := flags.String("data", "", "JSON request body")
-	flags.SetOutput(os.Stderr)
-	if err := flags.Parse(args); err != nil {
-		out.WriteError("call", err, render.ExitUsageError)
-		return render.ExitUsageError
-	}
-	remaining := flags.Args()
-	if len(remaining) < 1 {
-		out.WriteError("call", fmt.Errorf("missing method (service/method)"), render.ExitUsageError)
-		return render.ExitUsageError
-	}
-
-	conn, err := dialNode(ctx, addr)
-	if err != nil {
-		out.WriteError("call dial", err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	defer func() { _ = conn.Close() }()
-
-	method := remaining[0]
-	descSource := reflectionSource(ctx, conn)
-
-	var reader io.Reader
-	if *data != "" {
-		reader = strings.NewReader(*data)
-	} else if isStdinTerminal() {
-		reader = strings.NewReader("{}")
 	} else {
-		reader = os.Stdin
+		_ = out.WriteTable([]string{"SERVICE", "NODE"}, rows)
 	}
+	return errors.Join(failures...)
+}
 
-	parser, formatter, err := grpcurl.RequestParserAndFormatter(grpcurl.FormatJSON, descSource, reader, grpcurl.FormatOptions{})
+// connectToService connects to the first node that serves the gRPC service.
+func connectToService(ctx context.Context, addresses []string, service string) (*node.Node, grpcurl.DescriptorSource, error) {
+	failures := []error{fmt.Errorf("no node that answers has service %q (tried %s)", service, strings.Join(addresses, ", "))}
+	for _, address := range addresses {
+		n, err := node.Connect(address)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		source := reflectionSource(ctx, n)
+		if _, err := source.FindSymbol(service); err == nil {
+			return n, source, nil
+		}
+		_ = n.Conn.Close()
+	}
+	return nil, nil, errors.Join(failures...)
+}
+
+func listMethods(ctx context.Context, out render.Renderer, addresses, args []string) error {
+	if len(args) != 1 {
+		return usageErrorf("usage: methods <service>")
+	}
+	n, source, err := connectToService(ctx, addresses, args[0])
 	if err != nil {
-		out.WriteError("parse request", err, render.ExitUsageError)
-		return render.ExitUsageError
+		return err
 	}
-
-	handler := &grpcurl.DefaultEventHandler{
-		Out:       os.Stdout,
-		Formatter: formatter,
-	}
-	if err := grpcurl.InvokeRPC(ctx, descSource, conn, method, nil, handler, parser.Next); err != nil {
-		out.WriteError("invoke", err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	if err := handler.Status.Err(); err != nil {
-		out.WriteError(method, err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	return render.ExitOK
-}
-
-func reflectionSource(ctx context.Context, conn *grpc.ClientConn) grpcurl.DescriptorSource {
-	client := grpcreflect.NewClientAuto(ctx, conn)
-	return grpcurl.DescriptorSourceFromServer(ctx, client)
-}
-
-func isStdinTerminal() bool {
-	info, err := os.Stdin.Stat()
+	defer func() { _ = n.Conn.Close() }()
+	methods, err := grpcurl.ListMethods(source, args[0])
 	if err != nil {
-		return true
+		return err
 	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	if out.Format == render.FormatJSON {
+		return out.WriteJSON(methods)
+	}
+	return out.WriteLine(strings.Join(methods, "\n"))
 }
 
-func resolveAddrs(flagValue string) []string {
-	raw := strings.TrimSpace(flagValue)
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("GOHOME_GRPC_ADDRS"))
+// callMethod calls any RPC, including the ones that change devices.
+func callMethod(ctx context.Context, out render.Renderer, addresses, args []string) error {
+	const usage = "usage: call <service/method> [--data '<json>'], or the JSON on standard input"
+	flags := flag.NewFlagSet("call", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	data := flags.String("data", "", "")
+	// The flag package stops at the method, so read the flags on both sides of it.
+	if err := flags.Parse(args); err != nil || flags.NArg() == 0 {
+		return usageErrorf(usage)
 	}
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("GOHOME_GRPC_ADDR"))
+	method := flags.Arg(0)
+	if err := flags.Parse(flags.Args()[1:]); err != nil || flags.NArg() > 0 {
+		return usageErrorf(usage)
 	}
-	if raw != "" {
-		parts := strings.Split(raw, ",")
-		out := make([]string, 0, len(parts))
-		for _, p := range parts {
-			if trimmed := strings.TrimSpace(p); trimmed != "" {
-				out = append(out, trimmed)
-			}
+	service, _, found := strings.Cut(method, "/")
+	if !found {
+		return usageErrorf(usage)
+	}
+	var request io.Reader = strings.NewReader(*data)
+	if *data == "" {
+		request = os.Stdin
+		if info, err := os.Stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
+			request = strings.NewReader("{}")
 		}
-		if len(out) > 0 {
-			return out
-		}
 	}
-	for _, path := range configSearchPaths() {
-		if addr := addrFromConfig(path); addr != "" {
-			return []string{addr}
-		}
-	}
-	return []string{"gohome:9000"}
-}
 
-func resolveHTTPBase() string {
-	if value := os.Getenv("GOHOME_HTTP_BASE"); value != "" {
-		return strings.TrimRight(value, "/")
-	}
-	httpAddr := ""
-	grpcAddr := ""
-	for _, path := range configSearchPaths() {
-		if httpAddr == "" {
-			httpAddr = httpAddrFromConfig(path)
-		}
-		if grpcAddr == "" {
-			grpcAddr = addrFromConfig(path)
-		}
-	}
-	if httpAddr == "" {
-		httpAddr = "0.0.0.0:8080"
-	}
-	host, port, err := net.SplitHostPort(httpAddr)
+	n, source, err := connectToService(ctx, addresses, service)
 	if err != nil {
-		return "http://gohome:8080"
+		return err
 	}
-	if host == "" || host == "0.0.0.0" || host == "127.0.0.1" {
-		if grpcAddr != "" {
-			if grpcHost, _, err := net.SplitHostPort(grpcAddr); err == nil && grpcHost != "" && grpcHost != "0.0.0.0" {
-				host = grpcHost
-			}
-		}
-		if host == "" || host == "0.0.0.0" {
-			host = "gohome"
-		}
+	defer func() { _ = n.Conn.Close() }()
+	parser, formatter, err := grpcurl.RequestParserAndFormatter(grpcurl.FormatJSON, source, request, grpcurl.FormatOptions{})
+	if err != nil {
+		return usageError{err}
 	}
-	return "http://" + net.JoinHostPort(host, port)
+	handler := &grpcurl.DefaultEventHandler{Out: os.Stdout, Formatter: formatter}
+	if err := grpcurl.InvokeRPC(ctx, source, n.Conn, method, nil, handler, parser.Next); err != nil {
+		return err
+	}
+	return handler.Status.Err()
 }
 
-func configSearchPaths() []string {
-	paths := []string{config.DefaultPath}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		paths = append(paths, filepath.Join(home, ".config", "gohome", "config.pbtxt"))
-	}
-	return paths
-}
-
-func addrFromConfig(path string) string {
-	cfg, err := config.Load(path)
-	if err != nil || cfg == nil || cfg.Core == nil {
-		return ""
-	}
-	return cfg.Core.GrpcAddr
-}
-
-func httpAddrFromConfig(path string) string {
-	cfg, err := config.Load(path)
-	if err != nil || cfg == nil || cfg.Core == nil {
-		return ""
-	}
-	return cfg.Core.HttpAddr
+func reflectionSource(ctx context.Context, n *node.Node) grpcurl.DescriptorSource {
+	return grpcurl.DescriptorSourceFromServer(ctx, grpcreflect.NewClientAuto(ctx, n.Conn))
 }
 
 func writeRootUsage(out render.Renderer) {
+	var devices []string
+	for _, command := range deviceCommands {
+		devices = append(devices, command.usage())
+	}
 	out.WriteHelp("gohome-cli [--json] [--addrs host1:9000,host2:9000] <command> [args]", []render.HelpSection{
-		{
-			Heading: "Read-only device commands (writes live in gohome-act)",
-			Lines: []string{
-				"p1 <status|info>",
-				"weheat <status|energy>",
-				"tado <zones>",
-				"daikin <list|status [unit_id]>",
-				"growatt <status>",
-				"roborock <status|rooms|map>",
-				"airgradient <current|metrics>",
-				"shelly <list>",
-				"sonos <status|zones>",
-				"casambi <lights|scenes|switches>",
-				"hikvision <camera|snapshot|events|alarms|frame>",
-				"brother <status>",
-				"unifi <status>",
-				"lgtv <status>",
-				"internet <status>",
-			},
-		},
+		{Heading: "Read-only device commands (gohome-act does writes)", Lines: devices},
 		{
 			Heading: "Discovery",
 			Lines: []string{
@@ -543,7 +299,7 @@ func writeRootUsage(out render.Renderer) {
 				"plugins describe <plugin_id>",
 				"services",
 				"methods <service>",
-				"call <service/method> --data '{}'",
+				"call <service/method> [--data '{}']   any RPC, including ones that change devices, past gohome-act's policy",
 			},
 		},
 	})

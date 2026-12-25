@@ -14,14 +14,13 @@ import (
 	"time"
 
 	"github.com/joshp123/gohome/internal/actuation"
+	"github.com/joshp123/gohome/internal/node"
 	"github.com/joshp123/gohome/internal/render"
 	actuationv1 "github.com/joshp123/gohome/proto/gen/actuation/v1"
 	daikinv1 "github.com/joshp123/gohome/proto/gen/plugins/daikin/v1"
 	roborockv1 "github.com/joshp123/gohome/proto/gen/plugins/roborock/v1"
 	tadov1 "github.com/joshp123/gohome/proto/gen/plugins/tado/v1"
-	registryv1 "github.com/joshp123/gohome/proto/gen/registry/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 const defaultActuationPolicyPath = "/etc/gohome/actuation-policy.pbtxt"
@@ -471,19 +470,20 @@ func executeGatedAction(
 		entry.ApprovalLeaseID = leaseID
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	conn, err := dialPluginNode(ctx, resolveAddrs(opts.addrsRaw), req.PluginID)
+	device, err := node.ConnectToPlugin(node.Addresses(opts.addrsRaw), req.PluginID)
+	if err == nil {
+		defer func() { _ = device.Conn.Close() }()
+		err = device.PluginError(req.PluginID)
+	}
 	if err != nil {
 		entry.Error = err.Error()
 		audit("dial_failed")
 		out.WriteError("dial", err, render.ExitRuntimeError)
 		return render.ExitRuntimeError
 	}
-	defer func() { _ = conn.Close() }()
-
-	if err := execFn(ctx, conn); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := execFn(ctx, device.Conn); err != nil {
 		entry.Error = err.Error()
 		audit("rpc_failed")
 		out.WriteError(req.PluginID+" "+req.Action, err, render.ExitRuntimeError)
@@ -534,34 +534,6 @@ func emitSummary(out render.Renderer, s actionSummary) {
 	_ = out.WriteKeyValues(pairs)
 }
 
-func dialPluginNode(ctx context.Context, addrs []string, pluginID string) (*grpc.ClientConn, error) {
-	var lastErr error
-	for _, addr := range addrs {
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		reg := registryv1.NewRegistryClient(conn)
-		resp, err := reg.ListPlugins(ctx, &registryv1.ListPluginsRequest{})
-		if err != nil {
-			_ = conn.Close()
-			lastErr = fmt.Errorf("%s: %w", addr, err)
-			continue
-		}
-		for _, p := range resp.GetPlugins() {
-			if strings.EqualFold(p.GetPluginId(), pluginID) {
-				return conn, nil
-			}
-		}
-		_ = conn.Close()
-	}
-	if lastErr != nil {
-		return nil, fmt.Errorf("plugin %q not found on %v (last error: %w)", pluginID, addrs, lastErr)
-	}
-	return nil, fmt.Errorf("plugin %q not hosted on any configured node (%v)", pluginID, addrs)
-}
-
 func resolvePolicyPath(flagPath string) string {
 	if strings.TrimSpace(flagPath) != "" {
 		return flagPath
@@ -570,31 +542,6 @@ func resolvePolicyPath(flagPath string) string {
 		return env
 	}
 	return defaultActuationPolicyPath
-}
-
-func resolveAddrs(flagAddrs string) []string {
-	raw := strings.TrimSpace(flagAddrs)
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("GOHOME_GRPC_ADDRS"))
-	}
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("GOHOME_GRPC_ADDR"))
-	}
-	if raw == "" {
-		return []string{"gohome:9000"}
-	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	if len(out) == 0 {
-		return []string{"gohome:9000"}
-	}
-	return out
 }
 
 func resolveDaikinUnit(ctx context.Context, client daikinv1.DaikinServiceClient, input string) (*daikinv1.Unit, error) {

@@ -6,7 +6,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/joshp123/gohome/internal/node"
 	"github.com/joshp123/gohome/internal/render"
+	airgradientv1 "github.com/joshp123/gohome/proto/gen/plugins/airgradient/v1"
 	brotherv1 "github.com/joshp123/gohome/proto/gen/plugins/brother/v1"
 	casambiv1 "github.com/joshp123/gohome/proto/gen/plugins/casambi/v1"
 	daikinv1 "github.com/joshp123/gohome/proto/gen/plugins/daikin/v1"
@@ -16,609 +18,346 @@ import (
 	p1v1 "github.com/joshp123/gohome/proto/gen/plugins/p1_homewizard/v1"
 	shellyv1 "github.com/joshp123/gohome/proto/gen/plugins/shelly/v1"
 	sonosv1 "github.com/joshp123/gohome/proto/gen/plugins/sonos/v1"
+	tadov1 "github.com/joshp123/gohome/proto/gen/plugins/tado/v1"
 	unifiv1 "github.com/joshp123/gohome/proto/gen/plugins/unifi/v1"
 	weheatv1 "github.com/joshp123/gohome/proto/gen/plugins/weheat/v1"
-	"google.golang.org/grpc"
 )
 
-func p1Cmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	sub := "status"
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	client := p1v1.NewP1HomewizardServiceClient(conn)
-	switch sub {
-	case "status", "reading":
-		resp, err := client.GetReading(ctx, &p1v1.GetReadingRequest{})
-		if err != nil {
-			out.WriteError("p1 status", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		r := resp.GetReading()
-		pairs := []render.KeyValue{}
-		if r.MeterModel != nil {
-			pairs = append(pairs, render.KeyValue{Key: "meter_model", Value: r.GetMeterModel()})
-		}
-		if r.ActivePowerWatts != nil {
-			pairs = append(pairs, render.KeyValue{Key: "active_power_w", Value: fmt.Sprintf("%.0f W", r.GetActivePowerWatts())})
-		}
-		if r.ActiveCurrentAmperes != nil {
-			pairs = append(pairs, render.KeyValue{Key: "active_current_a", Value: fmt.Sprintf("%.1f A", r.GetActiveCurrentAmperes())})
-		}
-		if r.ActiveTariff != nil {
-			pairs = append(pairs, render.KeyValue{Key: "active_tariff", Value: fmt.Sprintf("T%d", r.GetActiveTariff())})
-		}
-		if r.TotalImportT1Kwh != nil {
-			pairs = append(pairs, render.KeyValue{Key: "import_t1_kwh", Value: fmt.Sprintf("%.1f kWh", r.GetTotalImportT1Kwh())})
-		}
-		if r.TotalImportT2Kwh != nil {
-			pairs = append(pairs, render.KeyValue{Key: "import_t2_kwh", Value: fmt.Sprintf("%.1f kWh", r.GetTotalImportT2Kwh())})
-		}
-		if r.TotalExportT1Kwh != nil {
-			pairs = append(pairs, render.KeyValue{Key: "export_t1_kwh", Value: fmt.Sprintf("%.1f kWh", r.GetTotalExportT1Kwh())})
-		}
-		if r.TotalExportT2Kwh != nil {
-			pairs = append(pairs, render.KeyValue{Key: "export_t2_kwh", Value: fmt.Sprintf("%.1f kWh", r.GetTotalExportT2Kwh())})
-		}
-		if r.LongPowerFailCount != nil {
-			pairs = append(pairs, render.KeyValue{Key: "long_power_failures", Value: fmt.Sprintf("%.0f", r.GetLongPowerFailCount())})
-		}
-		if len(r.PowerFailureEvents) > 0 {
-			latest := r.PowerFailureEvents[0]
-			for _, ev := range r.PowerFailureEvents[1:] {
-				if ev.GetRestoredAt().AsTime().After(latest.GetRestoredAt().AsTime()) {
-					latest = ev
-				}
-			}
-			pairs = append(pairs, render.KeyValue{
-				Key:   "last_power_failure",
-				Value: fmt.Sprintf("%s (%.0fs)", latest.GetRestoredAt().AsTime().Local().Format(time.RFC3339), latest.GetDurationSeconds()),
-			})
-		}
-		_ = out.WriteKeyValues(pairs)
-		return render.ExitOK
-	case "info":
-		resp, err := client.GetInfo(ctx, &p1v1.GetInfoRequest{})
-		if err != nil {
-			out.WriteError("p1 info", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		info := resp.GetInfo()
-		_ = out.WriteKeyValues([]render.KeyValue{
-			{Key: "product", Value: info.GetProductName()},
-			{Key: "type", Value: info.GetProductType()},
-			{Key: "firmware", Value: info.GetFirmwareVersion()},
-			{Key: "api_version", Value: info.GetApiVersion()},
-		})
-		return render.ExitOK
-	default:
-		out.WriteHelp("gohome-cli p1 <status|info>", nil)
-		return render.ExitUsageError
-	}
+// fieldList is the two-column view of one reply.
+type fieldList []render.KeyValue
+
+func (f *fieldList) add(key, format string, values ...any) {
+	*f = append(*f, render.KeyValue{Key: key, Value: fmt.Sprintf(format, values...)})
 }
 
-func weheatCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	sub := "status"
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	client := weheatv1.NewWeheatServiceClient(conn)
-	switch sub {
-	case "status", "telemetry":
-		resp, err := client.GetLatestTelemetry(ctx, &weheatv1.GetLatestTelemetryRequest{})
-		if err != nil {
-			out.WriteError("weheat status", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		t := resp.GetTelemetry()
-		pairs := []render.KeyValue{
-			{Key: "heat_pump_id", Value: t.GetHeatPumpId()},
-		}
-		if t.ObservedAt != nil {
-			pairs = append(pairs, render.KeyValue{Key: "observed_at", Value: t.ObservedAt.AsTime().Local().Format(time.RFC3339)})
-		}
-		if t.OperatingStateCode != nil {
-			pairs = append(pairs, render.KeyValue{Key: "state_code", Value: strconv.Itoa(int(t.GetOperatingStateCode()))})
-		}
-		if t.WaterOutCelsius != nil {
-			pairs = append(pairs, render.KeyValue{Key: "water_out_c", Value: fmt.Sprintf("%.1f C", t.GetWaterOutCelsius())})
-		}
-		if t.WaterInCelsius != nil {
-			pairs = append(pairs, render.KeyValue{Key: "water_in_c", Value: fmt.Sprintf("%.1f C", t.GetWaterInCelsius())})
-		}
-		if t.WaterOutCelsius != nil && t.WaterInCelsius != nil {
-			pairs = append(pairs, render.KeyValue{Key: "delta_t_c", Value: fmt.Sprintf("%.1f C", t.GetWaterOutCelsius()-t.GetWaterInCelsius())})
-		}
-		if t.TankTopCelsius != nil {
-			pairs = append(pairs, render.KeyValue{Key: "tank_top_c", Value: fmt.Sprintf("%.1f C", t.GetTankTopCelsius())})
-		}
-		if t.TankBottomCelsius != nil {
-			pairs = append(pairs, render.KeyValue{Key: "tank_bottom_c", Value: fmt.Sprintf("%.1f C", t.GetTankBottomCelsius())})
-		}
-		if t.CompressorRpm != nil {
-			pairs = append(pairs, render.KeyValue{Key: "compressor_rpm", Value: fmt.Sprintf("%.0f rpm", t.GetCompressorRpm())})
-		}
-		if t.ElectricityInWatts != nil {
-			pairs = append(pairs, render.KeyValue{Key: "electricity_in_w", Value: fmt.Sprintf("%d W", t.GetElectricityInWatts())})
-		}
-		if t.HeatOutWatts != nil {
-			pairs = append(pairs, render.KeyValue{Key: "heat_out_w", Value: fmt.Sprintf("%d W", t.GetHeatOutWatts())})
-		}
-		if t.ElectricityInWatts != nil && t.HeatOutWatts != nil && t.GetElectricityInWatts() > 100 && t.GetHeatOutWatts() > 0 {
-			cop := float64(t.GetHeatOutWatts()) / float64(t.GetElectricityInWatts())
-			pairs = append(pairs, render.KeyValue{Key: "live_cop", Value: fmt.Sprintf("%.2f", cop)})
-		}
-		_ = out.WriteKeyValues(pairs)
-		return render.ExitOK
-	case "energy":
-		resp, err := client.GetEnergySummary(ctx, &weheatv1.GetEnergySummaryRequest{})
-		if err != nil {
-			out.WriteError("weheat energy", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		s := resp.GetSummary()
-		pairs := []render.KeyValue{
-			{Key: "electricity_in_heating_kwh", Value: fmt.Sprintf("%.1f kWh", s.GetElectricityInHeatingKwh())},
-			{Key: "heat_out_heating_kwh", Value: fmt.Sprintf("%.1f kWh", s.GetHeatOutHeatingKwh())},
-			{Key: "electricity_in_dhw_kwh", Value: fmt.Sprintf("%.1f kWh", s.GetElectricityInDhwKwh())},
-			{Key: "heat_out_dhw_kwh", Value: fmt.Sprintf("%.1f kWh", s.GetHeatOutDhwKwh())},
-		}
-		_ = out.WriteKeyValues(pairs)
-		return render.ExitOK
-	default:
-		out.WriteHelp("gohome-cli weheat <status|energy>", nil)
-		return render.ExitUsageError
-	}
-}
-
-func daikinCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	sub := "status"
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	client := daikinv1.NewDaikinServiceClient(conn)
-	switch sub {
-	case "list", "units":
-		resp, err := client.ListUnits(ctx, &daikinv1.ListUnitsRequest{})
-		if err != nil {
-			out.WriteError("daikin list", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		rows := make([][]string, 0, len(resp.Units))
-		for _, u := range resp.Units {
-			rows = append(rows, []string{u.GetName(), u.GetModel(), u.GetId()})
-		}
-		_ = out.WriteTable([]string{"UNIT", "MODEL", "ID"}, rows)
-		return render.ExitOK
-	case "status":
-		unitID := ""
-		if len(args) > 1 {
-			unitID = args[1]
-		}
-		resp, err := client.GetUnitStatus(ctx, &daikinv1.GetUnitStatusRequest{UnitId: unitID})
-		if err != nil {
-			out.WriteError("daikin status", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		s := resp.GetStatus()
-		pairs := []render.KeyValue{
-			{Key: "name", Value: s.GetName()},
-			{Key: "model", Value: s.GetModel()},
-			{Key: "cloud_connected", Value: strconv.FormatBool(s.GetCloudConnected())},
-		}
-		if s.OnOffMode != nil {
-			pairs = append(pairs, render.KeyValue{Key: "power", Value: s.GetOnOffMode()})
-		}
-		if s.OperationMode != nil {
-			pairs = append(pairs, render.KeyValue{Key: "mode", Value: s.GetOperationMode()})
-		}
-		if s.RoomTemperatureCelsius != nil {
-			pairs = append(pairs, render.KeyValue{Key: "room_temp_c", Value: fmt.Sprintf("%.1f C", s.GetRoomTemperatureCelsius())})
-		}
-		if s.OutdoorTemperatureCelsius != nil {
-			pairs = append(pairs, render.KeyValue{Key: "outdoor_temp_c", Value: fmt.Sprintf("%.1f C", s.GetOutdoorTemperatureCelsius())})
-		}
-		_ = out.WriteKeyValues(pairs)
-		return render.ExitOK
-	default:
-		out.WriteHelp("gohome-cli daikin <list|status [unit_id]>", nil)
-		return render.ExitUsageError
-	}
-}
-
-func growattCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	client := growattv1.NewGrowattServiceClient(conn)
-	resp, err := client.GetPlantStatus(ctx, &growattv1.GetPlantStatusRequest{})
-	if err != nil {
-		out.WriteError("growatt status", err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	if out.Format == render.FormatJSON {
-		_ = out.WriteProto(resp)
-		return render.ExitOK
-	}
-	s := resp.GetStatus()
-	var pairs []render.KeyValue
-	appendReading(&pairs, "current_power_w", "%.0f W", s.CurrentPowerWatts)
-	pairs = append(pairs, render.KeyValue{Key: "plant", Value: s.GetPlant().GetName()})
-	appendReading(&pairs, "today_kwh", "%.2f kWh", s.TodayEnergyKwh)
-	appendReading(&pairs, "month_kwh", "%.1f kWh", s.MonthlyEnergyKwh)
-	appendReading(&pairs, "year_kwh", "%.1f kWh", s.YearlyEnergyKwh)
-	appendReading(&pairs, "total_kwh", "%.1f kWh", s.TotalEnergyKwh)
-	pairs = append(pairs, render.KeyValue{Key: "last_update", Value: s.GetLastUpdateTime()})
-	_ = out.WriteKeyValues(pairs)
-	return render.ExitOK
-}
-
-func shellyCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	client := shellyv1.NewShellyServiceClient(conn)
-	resp, err := client.ListCovers(ctx, &shellyv1.ListCoversRequest{})
-	if err != nil {
-		out.WriteError("shelly list", err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	if out.Format == render.FormatJSON {
-		_ = out.WriteProto(resp)
-		return render.ExitOK
-	}
-	rows := make([][]string, 0, len(resp.Covers))
-	for _, c := range resp.Covers {
-		pos := "-"
-		if c.PositionPercent != nil {
-			pos = fmt.Sprintf("%d%%", c.GetPositionPercent())
-		}
-		state := c.GetState()
-		if c.GetReadError() != "" {
-			state = "error: " + c.GetReadError()
-		}
-		rows = append(rows, []string{c.GetName(), pos, state, c.GetAddress()})
-	}
-	_ = out.WriteTable([]string{"COVER", "POSITION", "STATE", "ADDRESS"}, rows)
-	return render.ExitOK
-}
-
-func sonosCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	sub := "status"
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	client := sonosv1.NewSonosServiceClient(conn)
-	switch sub {
-	case "status", "playback":
-		resp, err := client.GetPlayback(ctx, &sonosv1.GetPlaybackRequest{})
-		if err != nil {
-			out.WriteError("sonos status", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		rows := make([][]string, 0, len(resp.Zones))
-		for _, z := range resp.Zones {
-			track := "-"
-			if z.Track != nil && z.Track.Title != nil {
-				track = z.Track.GetTitle()
-			}
-			rows = append(rows, []string{z.GetZoneName(), z.GetState().String(), fmt.Sprintf("%d%%", z.GetVolume()), strconv.FormatBool(z.GetMuted()), track})
-		}
-		_ = out.WriteTable([]string{"ZONE", "STATE", "VOLUME", "MUTED", "TRACK"}, rows)
-		return render.ExitOK
-	case "zones":
-		resp, err := client.GetZones(ctx, &sonosv1.GetZonesRequest{})
-		if err != nil {
-			out.WriteError("sonos zones", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		rows := make([][]string, 0, len(resp.Zones))
-		for _, z := range resp.Zones {
-			rows = append(rows, []string{z.GetName(), strconv.Itoa(len(z.Players)), z.GetCoordinatorUuid()})
-		}
-		_ = out.WriteTable([]string{"ZONE", "PLAYERS", "COORDINATOR"}, rows)
-		return render.ExitOK
-	default:
-		out.WriteHelp("gohome-cli sonos <status|zones>", nil)
-		return render.ExitUsageError
-	}
-}
-
-func casambiCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	sub := "lights"
-	if len(args) > 0 {
-		sub = args[0]
-	}
-	client := casambiv1.NewCasambiServiceClient(conn)
-	switch sub {
-	case "lights":
-		resp, err := client.ListLights(ctx, &casambiv1.ListLightsRequest{})
-		if err != nil {
-			out.WriteError("casambi lights", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		rows := make([][]string, 0, len(resp.Lights))
-		for _, l := range resp.Lights {
-			power := "unknown"
-			if l.On != nil {
-				if l.GetOn() {
-					power = "on"
-				} else {
-					power = "off"
-				}
-			}
-			bright := "-"
-			if l.BrightnessPercent != nil {
-				bright = fmt.Sprintf("%d%%", l.GetBrightnessPercent())
-			}
-			rows = append(rows, []string{l.GetName(), strconv.FormatBool(l.GetOnline()), power, bright})
-		}
-		_ = out.WriteTable([]string{"LIGHT", "ONLINE", "POWER", "BRIGHTNESS"}, rows)
-		return render.ExitOK
-	case "scenes":
-		resp, err := client.ListScenes(ctx, &casambiv1.ListScenesRequest{})
-		if err != nil {
-			out.WriteError("casambi scenes", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		rows := make([][]string, 0, len(resp.Scenes))
-		for _, s := range resp.Scenes {
-			rows = append(rows, []string{s.GetName(), strconv.FormatUint(uint64(s.GetId()), 10), strconv.FormatBool(s.GetAvailable())})
-		}
-		_ = out.WriteTable([]string{"SCENE", "ID", "AVAILABLE"}, rows)
-		return render.ExitOK
-	case "switches":
-		resp, err := client.ListSwitches(ctx, &casambiv1.ListSwitchesRequest{})
-		if err != nil {
-			out.WriteError("casambi switches", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		if out.Format == render.FormatJSON {
-			_ = out.WriteProto(resp)
-			return render.ExitOK
-		}
-		rows := make([][]string, 0, len(resp.Switches))
-		for _, sw := range resp.Switches {
-			bat := "-"
-			if sw.BatteryLevel != nil {
-				bat = strconv.FormatUint(uint64(sw.GetBatteryLevel()), 10)
-			}
-			rows = append(rows, []string{sw.GetName(), strconv.FormatBool(sw.GetOnline()), bat, strconv.Itoa(len(sw.Buttons))})
-		}
-		_ = out.WriteTable([]string{"SWITCH", "ONLINE", "BATTERY_RAW", "BUTTONS"}, rows)
-		return render.ExitOK
-	default:
-		out.WriteHelp("gohome-cli casambi <lights|scenes|switches>", nil)
-		return render.ExitUsageError
-	}
-}
-
-func brotherCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	client := brotherv1.NewBrotherServiceClient(conn)
-	resp, err := client.GetPrinterStatus(ctx, &brotherv1.GetPrinterStatusRequest{})
-	if err != nil {
-		out.WriteError("brother status", err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	if out.Format == render.FormatJSON {
-		_ = out.WriteProto(resp)
-		return render.ExitOK
-	}
-	s := resp.GetStatus()
-	pairs := []render.KeyValue{
-		{Key: "model", Value: s.GetModelName()},
-		{Key: "firmware", Value: s.GetFirmwareVersion()},
-	}
-	if s.TonerRemainingPercent != nil {
-		pairs = append(pairs, render.KeyValue{Key: "toner_remaining", Value: fmt.Sprintf("%.0f%%", s.GetTonerRemainingPercent())})
-	}
-	if s.DrumRemainingPercent != nil {
-		pairs = append(pairs, render.KeyValue{Key: "drum_remaining", Value: fmt.Sprintf("%.0f%%", s.GetDrumRemainingPercent())})
-	}
-	if s.PageCounter != nil {
-		pairs = append(pairs, render.KeyValue{Key: "pages_total", Value: strconv.FormatUint(s.GetPageCounter(), 10)})
-	}
-	if s.DuplexPageCounter != nil {
-		pairs = append(pairs, render.KeyValue{Key: "pages_duplex", Value: strconv.FormatUint(s.GetDuplexPageCounter(), 10)})
-	}
-	if s.TotalPaperJams != nil {
-		pairs = append(pairs, render.KeyValue{Key: "paper_jams", Value: strconv.FormatUint(s.GetTotalPaperJams(), 10)})
-	}
-	_ = out.WriteKeyValues(pairs)
-	return render.ExitOK
-}
-
-func unifiCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	client := unifiv1.NewUniFiServiceClient(conn)
-	resp, err := client.GetSiteSummary(ctx, &unifiv1.GetSiteSummaryRequest{})
-	if err != nil {
-		out.WriteError("unifi status", err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	if out.Format == render.FormatJSON {
-		_ = out.WriteProto(resp)
-		return render.ExitOK
-	}
-	s := resp.GetSummary()
-	pairs := []render.KeyValue{
-		{Key: "controller", Value: s.GetControllerName()},
-		{Key: "hardware", Value: s.GetHardwareShortname()},
-		{Key: "site", Value: s.GetSite()},
-		{Key: "wired_clients", Value: strconv.FormatUint(s.GetWiredClients(), 10)},
-		{Key: "wireless_clients", Value: strconv.FormatUint(s.GetWirelessClients(), 10)},
-		{Key: "lan_ports", Value: strconv.Itoa(len(s.LanPorts))},
-		{Key: "wifi_radios", Value: strconv.Itoa(len(s.WifiRadios))},
-		{Key: "wifi_vaps", Value: strconv.Itoa(len(s.WifiVaps))},
-		{Key: "devices", Value: strconv.Itoa(len(s.Devices))},
-	}
-	if w := s.GetWan(); w != nil {
-		pairs = append(pairs, render.KeyValue{Key: "wan_up", Value: strconv.FormatBool(w.GetUp())})
-		if w.LinkSpeedMegabitsPerSecond != nil {
-			pairs = append(pairs, render.KeyValue{Key: "wan_link_mbps", Value: fmt.Sprintf("%.0f Mbps", w.GetLinkSpeedMegabitsPerSecond())})
-		}
-		if st := w.GetLatestSpeedtest(); st != nil {
-			pairs = append(pairs, render.KeyValue{
-				Key:   "wan_speedtest",
-				Value: fmt.Sprintf("%.0f/%.0f Mbps (%.0f ms)", st.GetDownloadMegabitsPerSecond(), st.GetUploadMegabitsPerSecond(), st.GetLatencyMilliseconds()),
-			})
-		}
-	}
-	_ = out.WriteKeyValues(pairs)
-	return render.ExitOK
-}
-
-func internetCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	client := internetv1.NewInternetServiceClient(conn)
-	resp, err := client.GetInternetStatus(ctx, &internetv1.GetInternetStatusRequest{})
-	if err != nil {
-		out.WriteError("internet status", err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	if out.Format == render.FormatJSON {
-		_ = out.WriteProto(resp)
-		return render.ExitOK
-	}
-	s := resp.GetStatus()
-	pairs := []render.KeyValue{
-		{Key: "wan_up", Value: strconv.FormatBool(s.GetWanUp())},
-		{Key: "gateway_up", Value: strconv.FormatBool(s.GetGatewayUp())},
-	}
-	for _, t := range s.GetIcmpTargets() {
-		val := "down"
-		if t.GetReachable() && t.LastRttMilliseconds != nil {
-			val = fmt.Sprintf("%.2f ms", t.GetLastRttMilliseconds())
-			if t.JitterMilliseconds != nil {
-				val = fmt.Sprintf("%.2f ms (jitter %.2f ms)", t.GetLastRttMilliseconds(), t.GetJitterMilliseconds())
-			}
-		}
-		pairs = append(pairs, render.KeyValue{Key: "icmp_" + t.GetName(), Value: val})
-	}
-	if d := s.GetDns(); d != nil && d.GetChecksTotal() > 0 {
-		val := "fail"
-		if d.GetOk() && d.LookupMilliseconds != nil {
-			val = fmt.Sprintf("%.1f ms", d.GetLookupMilliseconds())
-		}
-		pairs = append(pairs, render.KeyValue{Key: "dns_" + d.GetResolver(), Value: val})
-	}
-	if h := s.GetHttps(); h != nil && h.GetChecksTotal() > 0 {
-		val := "fail"
-		if h.GetOk() && h.TtfbMilliseconds != nil {
-			val = fmt.Sprintf("%.1f ms TTFB (%s)", h.GetTtfbMilliseconds(), h.GetEdgeLocation())
-		}
-		pairs = append(pairs, render.KeyValue{Key: "https_" + h.GetTarget(), Value: val})
-	}
-	if o := s.GetOutages(); o != nil {
-		pairs = append(pairs,
-			render.KeyValue{Key: "wan_outages", Value: strconv.FormatUint(o.GetWanOutagesTotal(), 10)},
-			render.KeyValue{Key: "lan_outages", Value: strconv.FormatUint(o.GetLanOutagesTotal(), 10)},
-		)
-	}
-	_ = out.WriteKeyValues(pairs)
-	return render.ExitOK
-}
-
-func lgtvCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, args []string) int {
-	client := lgtvv1.NewLgtvServiceClient(conn)
-	resp, err := client.GetTelevisionStatus(ctx, &lgtvv1.GetTelevisionStatusRequest{})
-	if err != nil {
-		out.WriteError("lgtv status", err, render.ExitRuntimeError)
-		return render.ExitRuntimeError
-	}
-	if out.Format == render.FormatJSON {
-		_ = out.WriteProto(resp)
-		return render.ExitOK
-	}
-	s := resp.GetStatus()
-	pairs := []render.KeyValue{
-		{Key: "device", Value: s.GetDeviceName()},
-		{Key: "reachable", Value: strconv.FormatBool(s.GetReachable())},
-		{Key: "power_state", Value: s.GetPowerStateRaw()},
-	}
-	if s.GetModelName() != "" {
-		pairs = append(pairs, render.KeyValue{Key: "model", Value: s.GetModelName()})
-	}
-	if s.GetFirmwareVersion() != "" {
-		pairs = append(pairs, render.KeyValue{Key: "firmware", Value: s.GetFirmwareVersion()})
-	}
-	if s.GetForegroundAppId() != "" {
-		pairs = append(pairs, render.KeyValue{Key: "foreground_app", Value: s.GetForegroundAppId()})
-	}
-	if v := s.GetVideo(); v != nil {
-		pairs = append(pairs, render.KeyValue{Key: "signal_locked", Value: strconv.FormatBool(v.GetConnected())})
-		if v.GetConnected() {
-			pairs = append(pairs, render.KeyValue{
-				Key:   "video",
-				Value: fmt.Sprintf("%dx%d@%.0fHz %s", v.GetWidth(), v.GetHeight(), v.GetFrameRateHz(), v.GetHdrType()),
-			})
-			pairs = append(pairs, render.KeyValue{Key: "game_mode", Value: strconv.FormatBool(v.GetGameMode())})
-		}
-	}
-	if p := s.GetPicture(); p != nil && p.GetPictureMode() != "" {
-		pairs = append(pairs, render.KeyValue{Key: "picture_mode", Value: p.GetPictureMode()})
-	}
-	if o := s.GetOled(); o != nil {
-		if o.TotalUsageHours != nil {
-			pairs = append(pairs, render.KeyValue{Key: "oled_hours", Value: strconv.FormatUint(o.GetTotalUsageHours(), 10)})
-		}
-		if o.PanelTemperatureCelsius != nil {
-			pairs = append(pairs, render.KeyValue{Key: "panel_temp_c", Value: fmt.Sprintf("%.2f C", o.GetPanelTemperatureCelsius())})
-		}
-		if o.ShortRefreshCount != nil {
-			pairs = append(pairs, render.KeyValue{Key: "pixel_refresh_short", Value: strconv.FormatUint(o.GetShortRefreshCount(), 10)})
-		}
-		if o.LongRefreshCount != nil {
-			pairs = append(pairs, render.KeyValue{Key: "pixel_refresh_long", Value: strconv.FormatUint(o.GetLongRefreshCount(), 10)})
-		}
-	}
-	if a := s.GetAudio(); a != nil {
-		if a.Volume != nil {
-			pairs = append(pairs, render.KeyValue{Key: "volume", Value: strconv.FormatUint(uint64(a.GetVolume()), 10)})
-		}
-		if a.GetSoundOutput() != "" {
-			pairs = append(pairs, render.KeyValue{Key: "sound_output", Value: a.GetSoundOutput()})
-		}
-	}
-	_ = out.WriteKeyValues(pairs)
-	return render.ExitOK
-}
-
-// appendReading adds a line for a reading the device gave. A missing reading has no line.
-func appendReading[T float64 | int32 | int64 | uint32 | uint64](pairs *[]render.KeyValue, key, format string, value *T) {
+// addIfPresent adds a line for a reading the device gave. A missing reading has no line.
+func addIfPresent[T any](f *fieldList, key, format string, value *T) {
 	if value != nil {
-		*pairs = append(*pairs, render.KeyValue{Key: key, Value: fmt.Sprintf(format, *value)})
+		f.add(key, format, *value)
 	}
+}
+
+func (f *fieldList) addText(key, text string) {
+	if text != "" {
+		f.add(key, "%s", text)
+	}
+}
+
+func orDash[T any](format string, value *T) string {
+	if value == nil {
+		return "-"
+	}
+	return fmt.Sprintf(format, *value)
+}
+
+func localTime(t time.Time) string { return t.Local().Format(time.RFC3339) }
+
+func showP1Reading(out render.Renderer, reply *p1v1.GetReadingResponse) error {
+	r := reply.GetReading()
+	var f fieldList
+	addIfPresent(&f, "meter_model", "%s", r.MeterModel)
+	addIfPresent(&f, "active_power_w", "%.0f W", r.ActivePowerWatts)
+	addIfPresent(&f, "active_current_a", "%.1f A", r.ActiveCurrentAmperes)
+	addIfPresent(&f, "active_tariff", "T%d", r.ActiveTariff)
+	addIfPresent(&f, "import_t1_kwh", "%.1f kWh", r.TotalImportT1Kwh)
+	addIfPresent(&f, "import_t2_kwh", "%.1f kWh", r.TotalImportT2Kwh)
+	addIfPresent(&f, "export_t1_kwh", "%.1f kWh", r.TotalExportT1Kwh)
+	addIfPresent(&f, "export_t2_kwh", "%.1f kWh", r.TotalExportT2Kwh)
+	addIfPresent(&f, "long_power_failures", "%.0f", r.LongPowerFailCount)
+	var latest *p1v1.PowerFailureRecord
+	for _, failure := range r.GetPowerFailureEvents() {
+		if latest == nil || failure.GetRestoredAt().AsTime().After(latest.GetRestoredAt().AsTime()) {
+			latest = failure
+		}
+	}
+	if latest != nil {
+		f.add("last_power_failure", "%s (%.0fs)", localTime(latest.GetRestoredAt().AsTime()), latest.GetDurationSeconds())
+	}
+	return out.WriteKeyValues(f)
+}
+
+func showP1Info(out render.Renderer, reply *p1v1.GetInfoResponse) error {
+	info := reply.GetInfo()
+	return out.WriteKeyValues(fieldList{
+		{Key: "product", Value: info.GetProductName()},
+		{Key: "type", Value: info.GetProductType()},
+		{Key: "firmware", Value: info.GetFirmwareVersion()},
+		{Key: "api_version", Value: info.GetApiVersion()},
+	})
+}
+
+func showWeheatTelemetry(out render.Renderer, reply *weheatv1.GetLatestTelemetryResponse) error {
+	t := reply.GetTelemetry()
+	var f fieldList
+	f.add("heat_pump_id", "%s", t.GetHeatPumpId())
+	if t.GetObservedAt() != nil {
+		f.add("observed_at", "%s", localTime(t.GetObservedAt().AsTime()))
+	}
+	addIfPresent(&f, "state_code", "%d", t.OperatingStateCode)
+	addIfPresent(&f, "water_out_c", "%.1f C", t.WaterOutCelsius)
+	addIfPresent(&f, "water_in_c", "%.1f C", t.WaterInCelsius)
+	if t.WaterOutCelsius != nil && t.WaterInCelsius != nil {
+		f.add("delta_t_c", "%.1f C", t.GetWaterOutCelsius()-t.GetWaterInCelsius())
+	}
+	addIfPresent(&f, "tank_top_c", "%.1f C", t.TankTopCelsius)
+	addIfPresent(&f, "tank_bottom_c", "%.1f C", t.TankBottomCelsius)
+	addIfPresent(&f, "compressor_rpm", "%.0f rpm", t.CompressorRpm)
+	addIfPresent(&f, "electricity_in_w", "%d W", t.ElectricityInWatts)
+	addIfPresent(&f, "heat_out_w", "%d W", t.HeatOutWatts)
+	if t.GetElectricityInWatts() > 100 && t.GetHeatOutWatts() > 0 {
+		f.add("live_cop", "%.2f", float64(t.GetHeatOutWatts())/float64(t.GetElectricityInWatts()))
+	}
+	return out.WriteKeyValues(f)
+}
+
+func showWeheatEnergy(out render.Renderer, reply *weheatv1.GetEnergySummaryResponse) error {
+	s := reply.GetSummary()
+	var f fieldList
+	addIfPresent(&f, "electricity_in_heating_kwh", "%.1f kWh", s.ElectricityInHeatingKwh)
+	addIfPresent(&f, "heat_out_heating_kwh", "%.1f kWh", s.HeatOutHeatingKwh)
+	addIfPresent(&f, "electricity_in_dhw_kwh", "%.1f kWh", s.ElectricityInDhwKwh)
+	addIfPresent(&f, "heat_out_dhw_kwh", "%.1f kWh", s.HeatOutDhwKwh)
+	return out.WriteKeyValues(f)
+}
+
+func showTadoZones(out render.Renderer, reply *tadov1.ListZonesResponse) error {
+	var rows [][]string
+	for _, zone := range reply.GetZones() {
+		rows = append(rows, []string{zone.GetName(), zone.GetId()})
+	}
+	return out.WriteTable([]string{"ZONE", "ID"}, rows)
+}
+
+func showDaikinUnits(out render.Renderer, reply *daikinv1.ListUnitsResponse) error {
+	var rows [][]string
+	for _, unit := range reply.GetUnits() {
+		rows = append(rows, []string{unit.GetName(), unit.GetModel(), unit.GetId()})
+	}
+	return out.WriteTable([]string{"UNIT", "MODEL", "ID"}, rows)
+}
+
+func daikinStatus(ctx context.Context, n *node.Node, out render.Renderer, args []string) error {
+	if len(args) > 1 {
+		return usageErrorf("takes one unit id")
+	}
+	request := &daikinv1.GetUnitStatusRequest{}
+	if len(args) == 1 {
+		request.UnitId = args[0]
+	}
+	reply, err := daikinv1.NewDaikinServiceClient(n.Conn).GetUnitStatus(ctx, request)
+	return showReply(out, reply, err, func(out render.Renderer, reply *daikinv1.GetUnitStatusResponse) error {
+		s := reply.GetStatus()
+		var f fieldList
+		f.add("name", "%s", s.GetName())
+		f.add("model", "%s", s.GetModel())
+		f.add("cloud_connected", "%t", s.GetCloudConnected())
+		addIfPresent(&f, "power", "%s", s.OnOffMode)
+		addIfPresent(&f, "mode", "%s", s.OperationMode)
+		addIfPresent(&f, "room_temp_c", "%.1f C", s.RoomTemperatureCelsius)
+		addIfPresent(&f, "outdoor_temp_c", "%.1f C", s.OutdoorTemperatureCelsius)
+		return out.WriteKeyValues(f)
+	})
+}
+
+func showGrowattPlant(out render.Renderer, reply *growattv1.GetPlantStatusResponse) error {
+	s := reply.GetStatus()
+	var f fieldList
+	addIfPresent(&f, "current_power_w", "%.0f W", s.CurrentPowerWatts)
+	f.add("plant", "%s", s.GetPlant().GetName())
+	addIfPresent(&f, "today_kwh", "%.2f kWh", s.TodayEnergyKwh)
+	addIfPresent(&f, "month_kwh", "%.1f kWh", s.MonthlyEnergyKwh)
+	addIfPresent(&f, "year_kwh", "%.1f kWh", s.YearlyEnergyKwh)
+	addIfPresent(&f, "total_kwh", "%.1f kWh", s.TotalEnergyKwh)
+	f.add("last_update", "%s", s.GetLastUpdateTime())
+	return out.WriteKeyValues(f)
+}
+
+func showAirQuality(out render.Renderer, reply *airgradientv1.GetCurrentResponse) error {
+	r := reply.GetReading()
+	var f fieldList
+	f.addText("serial", r.GetSerial())
+	f.addText("model", r.GetModel())
+	f.addText("firmware", r.GetFirmware())
+	f.addText("led_mode", r.GetLedMode())
+	addIfPresent(&f, "co2_ppm", "%.2f ppm", r.Co2Ppm)
+	addIfPresent(&f, "pm01_ugm3", "%.2f ug/m3", r.Pm01Ugm3)
+	addIfPresent(&f, "pm02_ugm3", "%.2f ug/m3", r.Pm02Ugm3)
+	addIfPresent(&f, "pm02_comp_ugm3", "%.2f ug/m3", r.Pm02CompensatedUgm3)
+	addIfPresent(&f, "pm10_ugm3", "%.2f ug/m3", r.Pm10Ugm3)
+	addIfPresent(&f, "temperature_c", "%.2f C", r.TemperatureCelsius)
+	addIfPresent(&f, "temperature_comp_c", "%.2f C", r.TemperatureCompensatedCelsius)
+	addIfPresent(&f, "humidity_percent", "%.2f %%", r.HumidityPercent)
+	addIfPresent(&f, "humidity_comp_percent", "%.2f %%", r.HumidityCompensatedPercent)
+	addIfPresent(&f, "tvoc_index", "%.2f", r.TvocIndex)
+	addIfPresent(&f, "nox_index", "%.2f", r.NoxIndex)
+	addIfPresent(&f, "wifi_rssi_dbm", "%.2f dBm", r.WifiRssiDbm)
+	addIfPresent(&f, "boot_count", "%.2f", r.BootCount)
+	return out.WriteKeyValues(f)
+}
+
+func showShellyCovers(out render.Renderer, reply *shellyv1.ListCoversResponse) error {
+	var rows [][]string
+	for _, cover := range reply.GetCovers() {
+		state := cover.GetState()
+		if cover.GetReadError() != "" {
+			state = "error: " + cover.GetReadError()
+		}
+		rows = append(rows, []string{cover.GetName(), orDash("%d%%", cover.PositionPercent), state, cover.GetAddress()})
+	}
+	return out.WriteTable([]string{"COVER", "POSITION", "STATE", "ADDRESS"}, rows)
+}
+
+func showSonosPlayback(out render.Renderer, reply *sonosv1.GetPlaybackResponse) error {
+	var rows [][]string
+	for _, zone := range reply.GetZones() {
+		var title *string
+		if zone.Track != nil {
+			title = zone.Track.Title
+		}
+		rows = append(rows, []string{zone.GetZoneName(), zone.GetState().String(), fmt.Sprintf("%d%%", zone.GetVolume()),
+			strconv.FormatBool(zone.GetMuted()), orDash("%s", title)})
+	}
+	return out.WriteTable([]string{"ZONE", "STATE", "VOLUME", "MUTED", "TRACK"}, rows)
+}
+
+func showSonosZones(out render.Renderer, reply *sonosv1.GetZonesResponse) error {
+	var rows [][]string
+	for _, zone := range reply.GetZones() {
+		rows = append(rows, []string{zone.GetName(), strconv.Itoa(len(zone.GetPlayers())), zone.GetCoordinatorUuid()})
+	}
+	return out.WriteTable([]string{"ZONE", "PLAYERS", "COORDINATOR"}, rows)
+}
+
+func showCasambiLights(out render.Renderer, reply *casambiv1.ListLightsResponse) error {
+	var rows [][]string
+	for _, light := range reply.GetLights() {
+		power := "unknown"
+		if light.On != nil {
+			power = map[bool]string{true: "on", false: "off"}[light.GetOn()]
+		}
+		rows = append(rows, []string{light.GetName(), strconv.FormatBool(light.GetOnline()), power, orDash("%d%%", light.BrightnessPercent)})
+	}
+	return out.WriteTable([]string{"LIGHT", "ONLINE", "POWER", "BRIGHTNESS"}, rows)
+}
+
+func showCasambiScenes(out render.Renderer, reply *casambiv1.ListScenesResponse) error {
+	var rows [][]string
+	for _, scene := range reply.GetScenes() {
+		rows = append(rows, []string{scene.GetName(), fmt.Sprint(scene.GetId()), strconv.FormatBool(scene.GetAvailable())})
+	}
+	return out.WriteTable([]string{"SCENE", "ID", "AVAILABLE"}, rows)
+}
+
+func showCasambiSwitches(out render.Renderer, reply *casambiv1.ListSwitchesResponse) error {
+	var rows [][]string
+	for _, wallSwitch := range reply.GetSwitches() {
+		rows = append(rows, []string{wallSwitch.GetName(), strconv.FormatBool(wallSwitch.GetOnline()),
+			orDash("%d", wallSwitch.BatteryLevel), strconv.Itoa(len(wallSwitch.GetButtons()))})
+	}
+	return out.WriteTable([]string{"SWITCH", "ONLINE", "BATTERY_RAW", "BUTTONS"}, rows)
+}
+
+func showPrinterStatus(out render.Renderer, reply *brotherv1.GetPrinterStatusResponse) error {
+	s := reply.GetStatus()
+	var f fieldList
+	f.add("model", "%s", s.GetModelName())
+	f.add("firmware", "%s", s.GetFirmwareVersion())
+	addIfPresent(&f, "toner_remaining", "%.0f%%", s.TonerRemainingPercent)
+	addIfPresent(&f, "drum_remaining", "%.0f%%", s.DrumRemainingPercent)
+	addIfPresent(&f, "pages_total", "%d", s.PageCounter)
+	addIfPresent(&f, "pages_duplex", "%d", s.DuplexPageCounter)
+	addIfPresent(&f, "paper_jams", "%d", s.TotalPaperJams)
+	return out.WriteKeyValues(f)
+}
+
+func showUnifiSite(out render.Renderer, reply *unifiv1.GetSiteSummaryResponse) error {
+	s := reply.GetSummary()
+	var f fieldList
+	f.add("controller", "%s", s.GetControllerName())
+	f.add("hardware", "%s", s.GetHardwareShortname())
+	f.add("site", "%s", s.GetSite())
+	f.add("wired_clients", "%d", s.GetWiredClients())
+	f.add("wireless_clients", "%d", s.GetWirelessClients())
+	f.add("lan_ports", "%d", len(s.GetLanPorts()))
+	f.add("wifi_radios", "%d", len(s.GetWifiRadios()))
+	f.add("wifi_vaps", "%d", len(s.GetWifiVaps()))
+	f.add("devices", "%d", len(s.GetDevices()))
+	if wan := s.GetWan(); wan != nil {
+		f.add("wan_up", "%t", wan.GetUp())
+		addIfPresent(&f, "wan_link_mbps", "%.0f Mbps", wan.LinkSpeedMegabitsPerSecond)
+		if test := wan.GetLatestSpeedtest(); test != nil {
+			latency := ""
+			if test.LatencyMilliseconds != nil {
+				latency = fmt.Sprintf(" (%.0f ms)", test.GetLatencyMilliseconds())
+			}
+			f.add("wan_speedtest", "%.0f/%.0f Mbps%s", test.GetDownloadMegabitsPerSecond(), test.GetUploadMegabitsPerSecond(), latency)
+		}
+	}
+	return out.WriteKeyValues(f)
+}
+
+func showInternet(out render.Renderer, reply *internetv1.GetInternetStatusResponse) error {
+	s := reply.GetStatus()
+	var f fieldList
+	f.add("wan_up", "%t", s.GetWanUp())
+	f.add("gateway_up", "%t", s.GetGatewayUp())
+	for _, target := range s.GetIcmpTargets() {
+		answer := "down"
+		if target.GetReachable() && target.LastRttMilliseconds != nil {
+			answer = fmt.Sprintf("%.2f ms", target.GetLastRttMilliseconds())
+			if target.JitterMilliseconds != nil {
+				answer += fmt.Sprintf(" (jitter %.2f ms)", target.GetJitterMilliseconds())
+			}
+		}
+		f.add("icmp_"+target.GetName(), "%s", answer)
+	}
+	if dns := s.GetDns(); dns.GetChecksTotal() > 0 {
+		answer := "fail"
+		if dns.GetOk() && dns.LookupMilliseconds != nil {
+			answer = fmt.Sprintf("%.1f ms", dns.GetLookupMilliseconds())
+		}
+		f.add("dns_"+dns.GetResolver(), "%s", answer)
+	}
+	if https := s.GetHttps(); https.GetChecksTotal() > 0 {
+		answer := "fail"
+		if https.GetOk() && https.TtfbMilliseconds != nil {
+			answer = fmt.Sprintf("%.1f ms TTFB (%s)", https.GetTtfbMilliseconds(), https.GetEdgeLocation())
+		}
+		f.add("https_"+https.GetTarget(), "%s", answer)
+	}
+	if outages := s.GetOutages(); outages != nil {
+		f.add("wan_outages", "%d", outages.GetWanOutagesTotal())
+		f.add("lan_outages", "%d", outages.GetLanOutagesTotal())
+	}
+	return out.WriteKeyValues(f)
+}
+
+func showTelevision(out render.Renderer, reply *lgtvv1.GetTelevisionStatusResponse) error {
+	s := reply.GetStatus()
+	var f fieldList
+	f.add("device", "%s", s.GetDeviceName())
+	f.add("reachable", "%t", s.GetReachable())
+	f.add("power_state", "%s", s.GetPowerStateRaw())
+	f.addText("model", s.GetModelName())
+	f.addText("firmware", s.GetFirmwareVersion())
+	f.addText("foreground_app", s.GetForegroundAppId())
+	if video := s.GetVideo(); video != nil {
+		f.add("signal_locked", "%t", video.GetConnected())
+		if video.GetConnected() {
+			f.add("video", "%dx%d@%.0fHz %s", video.GetWidth(), video.GetHeight(), video.GetFrameRateHz(), video.GetHdrType())
+			addIfPresent(&f, "game_mode", "%t", video.GameMode)
+		}
+	}
+	f.addText("picture_mode", s.GetPicture().GetPictureMode())
+	if oled := s.GetOled(); oled != nil {
+		addIfPresent(&f, "oled_hours", "%d", oled.TotalUsageHours)
+		addIfPresent(&f, "panel_temp_c", "%.2f C", oled.PanelTemperatureCelsius)
+		addIfPresent(&f, "pixel_refresh_short", "%d", oled.ShortRefreshCount)
+		addIfPresent(&f, "pixel_refresh_long", "%d", oled.LongRefreshCount)
+	}
+	if audio := s.GetAudio(); audio != nil {
+		addIfPresent(&f, "volume", "%d", audio.Volume)
+		f.addText("sound_output", audio.GetSoundOutput())
+	}
+	return out.WriteKeyValues(f)
 }
