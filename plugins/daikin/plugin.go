@@ -51,7 +51,6 @@ func (p Plugin) ID() string {
 
 func (p Plugin) Manifest() core.Manifest {
 	return core.Manifest{
-		PluginID:    "daikin",
 		DisplayName: "Daikin Onecta",
 		Version:     "0.1.0",
 		Services:    []string{"gohome.plugins.daikin.v1.DaikinService"},

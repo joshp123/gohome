@@ -95,9 +95,6 @@ func (b Bootstrap) Validate() error {
 }
 
 func WriteState(path string, state State) error {
-	if state.SchemaVersion == 0 {
-		state.SchemaVersion = SchemaVersion
-	}
 	if err := ensureParent(path); err != nil {
 		return err
 	}

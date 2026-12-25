@@ -354,7 +354,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body io.Rea
 	}
 
 	resp.Body.Close()
-	c.oauth.TriggerRefresh(ctx)
+	c.oauth.TriggerRefresh()
 	return nil, fmt.Errorf("tado api unauthorized; refresh triggered")
 }
 

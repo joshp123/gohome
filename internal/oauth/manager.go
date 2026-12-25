@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,9 +39,6 @@ type Manager struct {
 }
 
 func NewManager(decl Declaration, bootstrapPath string, blobStore BlobStore) (*Manager, error) {
-	if bootstrapPath == "" {
-		return nil, fmt.Errorf("bootstrap path is required")
-	}
 	bootstrap, err := LoadBootstrap(bootstrapPath)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
@@ -52,24 +48,6 @@ func NewManager(decl Declaration, bootstrapPath string, blobStore BlobStore) (*M
 
 // NewManagerFromBootstrap creates an OAuth manager from an inline Bootstrap (no file needed).
 func NewManagerFromBootstrap(decl Declaration, bootstrap Bootstrap, blobStore BlobStore) (*Manager, error) {
-	if decl.Provider == "" {
-		return nil, fmt.Errorf("provider is required")
-	}
-	if decl.Scope == "" {
-		return nil, fmt.Errorf("scope is required")
-	}
-	if decl.TokenURL == "" {
-		return nil, fmt.Errorf("tokenURL is required")
-	}
-	if decl.StatePath == "" {
-		return nil, fmt.Errorf("statePath is required")
-	}
-	if !filepath.IsAbs(decl.StatePath) {
-		return nil, fmt.Errorf("statePath must be absolute")
-	}
-	if blobStore == nil {
-		return nil, fmt.Errorf("blob store is required")
-	}
 	if err := bootstrap.Validate(); err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
@@ -136,7 +114,9 @@ func (m *Manager) AccessToken(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("oauth token unavailable")
 }
 
-func (m *Manager) TriggerRefresh(ctx context.Context) {
+// TriggerRefresh refreshes in the background, apart from the request that was refused: that request is
+// about to end, and a refresh cut off with it could lose a rotated token.
+func (m *Manager) TriggerRefresh() {
 	m.mu.Lock()
 	if m.refreshInFlight {
 		m.mu.Unlock()
@@ -151,7 +131,7 @@ func (m *Manager) TriggerRefresh(ctx context.Context) {
 			m.refreshInFlight = false
 			m.mu.Unlock()
 		}()
-		m.refreshAndLog(ctx)
+		m.refreshAndLog(context.Background())
 	}()
 }
 
@@ -177,6 +157,8 @@ func (m *Manager) refreshIfNeeded(ctx context.Context) {
 // refreshAndLog logs a refresh failure when it first appears or changes, and the recovery after one.
 // Callers hold refreshInFlight, so only one runs at a time.
 func (m *Manager) refreshAndLog(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	msg := ""
 	if err := m.refresh(ctx); err != nil {
 		msg = err.Error()
@@ -226,14 +208,7 @@ func (m *Manager) refresh(ctx context.Context) error {
 		refreshFailure.WithLabelValues(m.decl.Provider).Inc()
 		return fmt.Errorf("persist state: %w", err)
 	}
-	if err := m.persistBlob(ctx, state); err != nil {
-		remotePersistOK.WithLabelValues(m.decl.Provider).Set(0)
-		refreshSuccess.WithLabelValues(m.decl.Provider).Inc()
-		tokenValid.WithLabelValues(m.decl.Provider).Set(1)
-		return nil
-	}
-
-	remotePersistOK.WithLabelValues(m.decl.Provider).Set(1)
+	m.mirrorToBlob(ctx, state)
 	refreshSuccess.WithLabelValues(m.decl.Provider).Inc()
 	tokenValid.WithLabelValues(m.decl.Provider).Set(1)
 	return nil
@@ -254,11 +229,7 @@ func (m *Manager) loadInitialState(bootstrap Bootstrap) (State, error) {
 		}
 		local.ClientID = bootstrap.ClientID
 		local.ClientSecret = bootstrap.ClientSecret
-		if err := m.persistBlob(context.Background(), local); err != nil {
-			remotePersistOK.WithLabelValues(m.decl.Provider).Set(0)
-		} else {
-			remotePersistOK.WithLabelValues(m.decl.Provider).Set(1)
-		}
+		m.mirrorToBlob(context.Background(), local)
 		return local, nil
 	}
 
@@ -269,22 +240,18 @@ func (m *Manager) loadInitialState(bootstrap Bootstrap) (State, error) {
 		if blob.Scope == "" {
 			blob.Scope = m.decl.Scope
 		}
-		if blob.Scope != "" && blob.Scope != m.decl.Scope {
+		if blob.Scope != m.decl.Scope {
 			scopeMismatch.WithLabelValues(m.decl.Provider).Inc()
 			return State{}, ErrScopeMismatch
 		}
 		if err := WriteState(m.decl.StatePath, blob); err != nil {
 			return State{}, err
 		}
-		if err := m.persistBlob(context.Background(), blob); err != nil {
-			remotePersistOK.WithLabelValues(m.decl.Provider).Set(0)
-		} else {
-			remotePersistOK.WithLabelValues(m.decl.Provider).Set(1)
-		}
+		m.mirrorToBlob(context.Background(), blob)
 		return blob, nil
 	}
 
-	if blobErr != nil && !errors.Is(blobErr, ErrBlobNotFound) {
+	if !errors.Is(blobErr, ErrBlobNotFound) {
 		if !errors.Is(localErr, ErrStateNotFound) {
 			return State{}, localErr
 		}
@@ -305,7 +272,7 @@ func (m *Manager) loadInitialState(bootstrap Bootstrap) (State, error) {
 	if state.Scope == "" {
 		state.Scope = m.decl.Scope
 	}
-	if state.Scope != "" && state.Scope != m.decl.Scope {
+	if state.Scope != m.decl.Scope {
 		scopeMismatch.WithLabelValues(m.decl.Provider).Inc()
 		return State{}, ErrScopeMismatch
 	}
@@ -313,11 +280,7 @@ func (m *Manager) loadInitialState(bootstrap Bootstrap) (State, error) {
 	if err := WriteState(m.decl.StatePath, state); err != nil {
 		return State{}, err
 	}
-	if err := m.persistBlob(context.Background(), state); err != nil {
-		remotePersistOK.WithLabelValues(m.decl.Provider).Set(0)
-	} else {
-		remotePersistOK.WithLabelValues(m.decl.Provider).Set(1)
-	}
+	m.mirrorToBlob(context.Background(), state)
 
 	return state, nil
 }
@@ -328,6 +291,16 @@ func (m *Manager) loadFromBlob(ctx context.Context) (State, error) {
 		return State{}, err
 	}
 	return DecodeState(data)
+}
+
+// mirrorToBlob saves the state to object storage. gohome keeps running on the local copy if it fails.
+func (m *Manager) mirrorToBlob(ctx context.Context, state State) {
+	if err := m.persistBlob(ctx, state); err != nil {
+		log.Printf("oauth %s: mirror to object storage failed: %v", m.decl.Provider, err)
+		remotePersistOK.WithLabelValues(m.decl.Provider).Set(0)
+		return
+	}
+	remotePersistOK.WithLabelValues(m.decl.Provider).Set(1)
 }
 
 func (m *Manager) persistBlob(ctx context.Context, state State) error {

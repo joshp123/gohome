@@ -200,7 +200,7 @@ func (c *Client) gatewayDevicesRaw(ctx context.Context) ([]json.RawMessage, erro
 	if resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close()
 		c.cloudMu.Unlock()
-		c.oauth.TriggerRefresh(ctx)
+		c.oauth.TriggerRefresh()
 		return nil, fmt.Errorf("daikin api unauthorized; refresh triggered")
 	}
 	body, err := io.ReadAll(resp.Body)
@@ -290,7 +290,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body []byte
 	}
 
 	resp.Body.Close()
-	c.oauth.TriggerRefresh(ctx)
+	c.oauth.TriggerRefresh()
 	return nil, fmt.Errorf("daikin api unauthorized; refresh triggered")
 }
 

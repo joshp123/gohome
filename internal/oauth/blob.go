@@ -31,10 +31,6 @@ type S3Store struct {
 }
 
 func NewS3Store(cfg *configv1.OAuthConfig) (*S3Store, error) {
-	if cfg == nil {
-		return nil, fmt.Errorf("missing oauth config")
-	}
-
 	endpoint := strings.TrimSpace(cfg.BlobEndpoint)
 	bucket := strings.TrimSpace(cfg.BlobBucket)
 	prefix := strings.TrimSpace(cfg.BlobPrefix)
@@ -42,8 +38,12 @@ func NewS3Store(cfg *configv1.OAuthConfig) (*S3Store, error) {
 	secretKeyFile := strings.TrimSpace(cfg.BlobSecretKeyFile)
 	region := strings.TrimSpace(cfg.BlobRegion)
 
-	if endpoint == "" || bucket == "" || accessKeyFile == "" || secretKeyFile == "" {
-		return nil, fmt.Errorf("missing blob configuration")
+	for field, value := range map[string]string{
+		"blob_endpoint": endpoint, "blob_bucket": bucket, "blob_access_key_file": accessKeyFile, "blob_secret_key_file": secretKeyFile,
+	} {
+		if value == "" {
+			return nil, fmt.Errorf("oauth.%s is required", field)
+		}
 	}
 
 	accessKey, err := readSecretFile(accessKeyFile)
@@ -67,10 +67,6 @@ func NewS3Store(cfg *configv1.OAuthConfig) (*S3Store, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init s3 client: %w", err)
-	}
-
-	if prefix == "" {
-		prefix = "gohome/oauth"
 	}
 
 	return &S3Store{client: client, bucket: bucket, prefix: prefix}, nil
