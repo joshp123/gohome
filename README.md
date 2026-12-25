@@ -200,3 +200,7 @@ Many GoHome plugins build on protocol research and API documentation published b
 ## License
 
 AGPL-3.0
+
+---
+
+[For AI agents](https://jjpcodes.com/agents/gohome/)
