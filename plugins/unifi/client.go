@@ -2,6 +2,7 @@ package unifi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -11,7 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"log"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -20,21 +21,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	unifiv1 "github.com/joshp123/gohome/proto/gen/plugins/unifi/v1"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
-	unifiRequestTimeout    = 15 * time.Second
+	// Less than the 12 seconds VictoriaMetrics gives a scrape.
+	unifiRequestTimeout    = 10 * time.Second
 	weakSignalThresholdDBM = -75.0
 )
 
 // ClientConfig holds authentication and TLS settings for a UniFi controller.
 type ClientConfig struct {
-	BaseURL            string
-	APIKeyFile         string
-	CredentialsFile    string
-	Site               string
-	InsecureSkipVerify bool
-	TLSCertSHA256      string
+	BaseURL         string
+	CredentialsFile string
+	Site            string
+	TLSCertSHA256   string // empty trusts the system's certificate authorities
 }
 
 type httpStatusError struct {
@@ -50,7 +53,6 @@ func (e *httpStatusError) Error() string {
 type Client struct {
 	baseURL         string
 	site            string
-	apiKeyFile      string
 	credentialsFile string
 	httpClient      *http.Client
 
@@ -61,7 +63,6 @@ type Client struct {
 	nowFunc func() time.Time
 }
 
-// NewClient constructs a UniFi Network API client backed by either credentialsFile or apiKeyFile.
 func NewClient(cfg ClientConfig) (*Client, error) {
 	trimmedURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if trimmedURL == "" {
@@ -71,24 +72,21 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, fmt.Errorf("unifi base_url %q must be an http(s) origin", cfg.BaseURL)
 	}
-	trimmedKey := strings.TrimSpace(cfg.APIKeyFile)
-	trimmedCreds := strings.TrimSpace(cfg.CredentialsFile)
-	if trimmedKey == "" && trimmedCreds == "" {
-		return nil, fmt.Errorf("unifi credentials_file or api_key_file is required")
+	credentialsFile := strings.TrimSpace(cfg.CredentialsFile)
+	if credentialsFile == "" {
+		return nil, fmt.Errorf("unifi credentials_file is required")
 	}
 	trimmedSite := strings.TrimSpace(cfg.Site)
 	if trimmedSite == "" {
 		trimmedSite = "default"
 	}
 
-	tlsCfg, err := buildTLSConfig(cfg.TLSCertSHA256, cfg.InsecureSkipVerify)
-	if err != nil {
-		return nil, err
-	}
-
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if tlsCfg != nil {
-		transport.TLSClientConfig = tlsCfg
+	if fingerprint := strings.TrimSpace(cfg.TLSCertSHA256); fingerprint != "" {
+		transport.TLSClientConfig, err = pinnedTLSConfig(fingerprint)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	jar, err := cookiejar.New(nil)
@@ -99,8 +97,8 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	return &Client{
 		baseURL:         trimmedURL,
 		site:            trimmedSite,
-		apiKeyFile:      trimmedKey,
-		credentialsFile: trimmedCreds,
+		credentialsFile: credentialsFile,
+		nowFunc:         time.Now,
 		httpClient: &http.Client{
 			Timeout:   unifiRequestTimeout,
 			Transport: transport,
@@ -109,69 +107,53 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}, nil
 }
 
-func buildTLSConfig(certSHA256 string, insecureSkipVerify bool) (*tls.Config, error) {
-	pinned := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(certSHA256), ":", ""))
-	if pinned != "" {
-		expected, err := hex.DecodeString(pinned)
-		if err != nil || len(expected) != sha256.Size {
-			return nil, fmt.Errorf("unifi tls_cert_sha256 must be 64 hex characters")
-		}
-		return &tls.Config{
-			// Verified manually by leaf SHA-256 fingerprint in VerifyPeerCertificate.
-			InsecureSkipVerify: true, //nolint:gosec // pinned leaf certificate fingerprint verification below
-			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-				if len(rawCerts) == 0 {
-					return fmt.Errorf("unifi peer presented no TLS certificate")
-				}
-				sum := sha256.Sum256(rawCerts[0])
-				if !bytes.Equal(sum[:], expected) {
-					return fmt.Errorf("unifi TLS certificate fingerprint mismatch: got %x", sum)
-				}
-				return nil
-			},
-		}, nil
+// pinnedTLSConfig accepts exactly one leaf certificate, whoever signed it.
+func pinnedTLSConfig(fingerprint string) (*tls.Config, error) {
+	expected, err := hex.DecodeString(strings.ReplaceAll(fingerprint, ":", ""))
+	if err != nil || len(expected) != sha256.Size {
+		return nil, fmt.Errorf("unifi tls_cert_sha256 must be 64 hex characters")
 	}
-	if insecureSkipVerify {
-		return &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // explicit opt-in for unpinned self-signed local UniFi controllers
-		}, nil
-	}
-	return nil, nil
+	return &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // VerifyPeerCertificate checks the fingerprint instead
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return fmt.Errorf("unifi peer presented no TLS certificate")
+			}
+			sum := sha256.Sum256(rawCerts[0])
+			if !bytes.Equal(sum[:], expected) {
+				return fmt.Errorf("unifi TLS certificate fingerprint mismatch: got %x", sum)
+			}
+			return nil
+		},
+	}, nil
 }
 
-// Site returns the configured UniFi site name.
-func (c *Client) Site() string {
-	return c.site
-}
-
-// FetchSiteSummary reads controller identity, orthogonal LAN/Wi-Fi/WAN metrics, and adopted device stats.
-func (c *Client) FetchSiteSummary(ctx context.Context) (SiteSummary, error) {
-	now := time.Now().UTC()
-	if c.nowFunc != nil {
-		now = c.nowFunc().UTC()
-	}
-	summary := SiteSummary{
+// FetchSiteSummary reads the controller, LAN, Wi-Fi, WAN and adopted devices. It returns the connected clients apart from
+// the summary, because the RPC does not list the people on the network.
+func (c *Client) FetchSiteSummary(ctx context.Context) (*unifiv1.SiteSummary, []NetworkClientTelemetry, error) {
+	summary := &unifiv1.SiteSummary{
 		Site:       c.site,
-		ObservedAt: now,
+		ObservedAt: timestamppb.New(c.nowFunc()),
 	}
 
 	var sys systemResponse
-	if err := c.getJSON(ctx, "/api/system", &sys); err == nil {
-		summary.ControllerName = sys.Name
-		summary.HardwareShortname = sys.Hardware.Shortname
+	if err := c.getJSON(ctx, "/api/system", &sys); err != nil {
+		log.Printf("unifi controller name read failed: %v", err)
 	}
+	summary.ControllerName = sys.Name
+	summary.HardwareShortname = sys.Hardware.Shortname
 
 	sitePath := "/proxy/network/api/s/" + url.PathEscape(c.site)
 	v2SitePath := "/proxy/network/v2/api/site/" + url.PathEscape(c.site)
 
 	var health healthEnvelope
 	if err := c.getJSON(ctx, sitePath+"/stat/health", &health); err != nil {
-		return SiteSummary{}, err
+		return nil, nil, err
 	}
 
 	var devices deviceEnvelope
 	if err := c.getJSON(ctx, sitePath+"/stat/device", &devices); err != nil {
-		return SiteSummary{}, err
+		return nil, nil, err
 	}
 
 	var clientEntries []clientWireEntry
@@ -180,10 +162,12 @@ func (c *Client) FetchSiteSummary(ctx context.Context) (SiteSummary, error) {
 	staErr := c.getJSON(ctx, sitePath+"/stat/sta", &staEnvelope)
 	if v2Err != nil {
 		if staErr != nil {
-			return SiteSummary{}, staErr
+			return nil, nil, staErr
 		}
 		clientEntries = staEnvelope.Data
-	} else if staErr == nil {
+	} else if staErr != nil {
+		log.Printf("unifi client retry counters read failed: %v", staErr)
+	} else {
 		// Enrich v2 active clients with raw monotonic tx_retries from stat/sta (omitted in v2).
 		txRetriesByMAC := make(map[string]*uint64, len(staEnvelope.Data))
 		for _, sta := range staEnvelope.Data {
@@ -206,16 +190,15 @@ func (c *Client) FetchSiteSummary(ctx context.Context) (SiteSummary, error) {
 	var enrichedLAN []lanEnrichedWire
 	_ = c.getJSON(ctx, v2SitePath+"/lan/enriched-configuration", &enrichedLAN)
 
-	populateClients(&summary, clientEntries)
-	populateDevicesAndInterfaces(&summary, devices.Data, health.Data, enrichedLAN)
-
-	return summary, nil
+	clients := populateClients(summary, clientEntries)
+	populateDevicesAndInterfaces(summary, devices.Data, health.Data, enrichedLAN)
+	return summary, clients, nil
 }
 
 // FetchSpeedtestHistory reads stored historical WAN speedtests from UniFi Network v2.
-func (c *Client) FetchSpeedtestHistory(ctx context.Context) ([]WanSpeedtestSample, error) {
+func (c *Client) FetchSpeedtestHistory(ctx context.Context) ([]*unifiv1.WanSpeedtestSample, error) {
 	v2SitePath := "/proxy/network/v2/api/site/" + url.PathEscape(c.site)
-	body, err := c.fetchBytes(ctx, v2SitePath+"/speedtest")
+	body, err := c.get(ctx, v2SitePath+"/speedtest")
 	if err != nil {
 		return nil, err
 	}
@@ -230,39 +213,35 @@ func (c *Client) FetchSpeedtestHistory(ctx context.Context) ([]WanSpeedtestSampl
 		entries = envelope.Data
 	}
 
-	samples := make([]WanSpeedtestSample, 0, len(entries))
+	samples := make([]*unifiv1.WanSpeedtestSample, 0, len(entries))
 	for _, entry := range entries {
 		runAt := normalizeTimestamp(entry.Time)
 		if runAt.IsZero() {
 			continue
 		}
-		down := firstFloat(entry.DownloadMbps, entry.XputDownload)
-		up := firstFloat(entry.UploadMbps, entry.XputUpload)
-		lat := firstFloat(entry.LatencyMs, entry.Latency)
+		down := cmp.Or(entry.DownloadMbps, entry.XputDownload)
+		up := cmp.Or(entry.UploadMbps, entry.XputUpload)
 		if down == nil || up == nil {
 			continue
 		}
-		latVal := 0.0
-		if lat != nil {
-			latVal = *lat
-		}
-		samples = append(samples, WanSpeedtestSample{
-			RunAt:                  runAt,
-			DownloadMegabitsPerSec: *down,
-			UploadMegabitsPerSec:   *up,
-			LatencyMilliseconds:    latVal,
-			ServerCity:             entry.City,
-			ServerCountry:          entry.Country,
+		samples = append(samples, &unifiv1.WanSpeedtestSample{
+			RunAt:                     timestamppb.New(runAt),
+			DownloadMegabitsPerSecond: *down,
+			UploadMegabitsPerSecond:   *up,
+			LatencyMilliseconds:       cmp.Or(entry.LatencyMs, entry.Latency),
+			ServerCity:                entry.City,
+			ServerCountry:             entry.Country,
 		})
 	}
 	sort.Slice(samples, func(i, j int) bool {
-		return samples[i].RunAt.Before(samples[j].RunAt)
+		return samples[i].RunAt.AsTime().Before(samples[j].RunAt.AsTime())
 	})
 	return samples, nil
 }
 
-func populateClients(summary *SiteSummary, clients []clientWireEntry) {
-	bandAgg := make(map[string]*WifiBandClientSummary)
+// populateClients counts the clients into the summary and returns them one by one, in order of MAC address.
+func populateClients(summary *unifiv1.SiteSummary, clients []clientWireEntry) []NetworkClientTelemetry {
+	bandAgg := make(map[string]*unifiv1.WifiBandClientSummary)
 	seenMAC := make(map[string]struct{}, len(clients))
 	parsed := make([]NetworkClientTelemetry, 0, len(clients))
 
@@ -275,7 +254,7 @@ func populateClients(summary *SiteSummary, clients []clientWireEntry) {
 			if band != "" {
 				agg, ok := bandAgg[band]
 				if !ok {
-					agg = &WifiBandClientSummary{Band: band}
+					agg = &unifiv1.WifiBandClientSummary{Band: band}
 					bandAgg[band] = agg
 				}
 				agg.ActiveClients++
@@ -283,9 +262,8 @@ func populateClients(summary *SiteSummary, clients []clientWireEntry) {
 					if *sta.Signal <= weakSignalThresholdDBM {
 						agg.WeakSignalClients++
 					}
-					if agg.MinSignalDBM == nil || *sta.Signal < *agg.MinSignalDBM {
-						v := *sta.Signal
-						agg.MinSignalDBM = &v
+					if agg.MinSignalDbm == nil || *sta.Signal < *agg.MinSignalDbm {
+						agg.MinSignalDbm = sta.Signal
 					}
 				}
 				if sta.Anomalies != nil {
@@ -308,8 +286,8 @@ func populateClients(summary *SiteSummary, clients []clientWireEntry) {
 		// controller rx_bytes = client->router (client upload).
 		var downBytes, upBytes *uint64
 		if sta.IsWired {
-			downBytes = firstUint64(sta.TxBytes, sta.WiredTxBytes)
-			upBytes = firstUint64(sta.RxBytes, sta.WiredRxBytes)
+			downBytes = cmp.Or(sta.TxBytes, sta.WiredTxBytes)
+			upBytes = cmp.Or(sta.RxBytes, sta.WiredRxBytes)
 		} else {
 			downBytes = sta.TxBytes
 			upBytes = sta.RxBytes
@@ -319,58 +297,54 @@ func populateClients(summary *SiteSummary, clients []clientWireEntry) {
 			MAC:           mac,
 			Name:          resolveClientName(sta, mac),
 			IsWired:       sta.IsWired,
-			UptimeSeconds: nonNegativeFloat(sta.Uptime),
+			UptimeSeconds: nonNegative(sta.Uptime),
 			DownloadBytes: downBytes,
 			UploadBytes:   upBytes,
 			Anomalies:     sta.Anomalies,
 		}
 		if sta.IsWired {
-			entry.SwitchPort = positiveUint32(sta.SwPort)
-			entry.WiredSpeedMegabits = positiveFloat(sta.WiredRateMbps)
+			entry.SwitchPort = positive(sta.SwPort)
+			entry.WiredSpeedMegabits = positive(sta.WiredRateMbps)
 		} else {
 			entry.Band = normalizeBand(sta.Radio)
 			entry.SSID = strings.TrimSpace(sta.ESSID)
 			entry.SignalDBM = sanitizeSignal(sta.Signal)
-			entry.SNRDB = positiveFloat(sta.RSSI)
+			entry.SNRDB = positive(sta.RSSI)
 			entry.TxRateMegabits = kbpsToMbps(sta.TxRateKbps)
 			entry.RxRateMegabits = kbpsToMbps(sta.RxRateKbps)
-			entry.TxRetriesPercent = nonNegativeFloat(sta.WifiTxRetriesPercent)
+			entry.TxRetriesPercent = nonNegative(sta.WifiTxRetriesPercent)
 			entry.TxRetries = sta.TxRetries
 			entry.TxAttempts = sta.WifiTxAttempts
 			entry.NSS = parseMIMOStreams(sta.MIMO, sta.NSS)
-			entry.TxMCS = firstUint32(sta.TxMCSIndex, sta.TxMCS)
-			entry.ChannelWidthMegahertz = positiveUint32(sta.ChannelWidth)
-			entry.SatisfactionPercent = sanitizeSatisfaction(firstFloat(sta.WifiExperienceScore, sta.Satisfaction))
+			entry.TxMCS = cmp.Or(sta.TxMCSIndex, sta.TxMCS)
+			entry.ChannelWidthMegahertz = positive(sta.ChannelWidth)
+			entry.SatisfactionPercent = nonNegative(cmp.Or(sta.WifiExperienceScore, sta.Satisfaction))
 		}
 		parsed = append(parsed, entry)
 	}
 
-	// Disambiguate any duplicate display names (e.g. on v1 fallback) with the last 2 MAC octets.
 	nameCounts := make(map[string]int, len(parsed))
-	for _, c := range parsed {
-		nameCounts[c.Name]++
+	for _, client := range parsed {
+		nameCounts[client.Name]++
 	}
 	for i := range parsed {
 		if nameCounts[parsed[i].Name] > 1 {
-			if suffix := shortMACSuffix(parsed[i].MAC); suffix != "" && !strings.HasSuffix(strings.ToLower(parsed[i].Name), suffix) {
-				parsed[i].Name = parsed[i].Name + " " + suffix
-			}
+			parsed[i].Name = nameWithMACSuffix(parsed[i].Name, parsed[i].MAC)
 		}
 	}
 
 	sort.Slice(parsed, func(i, j int) bool {
 		return parsed[i].MAC < parsed[j].MAC
 	})
-	summary.Clients = parsed
-
 	bands := make([]string, 0, len(bandAgg))
 	for band := range bandAgg {
 		bands = append(bands, band)
 	}
 	sort.Strings(bands)
 	for _, band := range bands {
-		summary.WifiBandSummaries = append(summary.WifiBandSummaries, *bandAgg[band])
+		summary.WifiBandSummaries = append(summary.WifiBandSummaries, bandAgg[band])
 	}
+	return parsed
 }
 
 func resolveClientName(sta clientWireEntry, mac string) string {
@@ -382,16 +356,18 @@ func resolveClientName(sta clientWireEntry, mac string) string {
 	return mac
 }
 
-func shortMACSuffix(mac string) string {
-	parts := strings.Split(mac, ":")
-	if len(parts) < 2 {
-		return ""
+// nameWithMACSuffix tells two things with the same name apart by the last two octets of their MAC address.
+func nameWithMACSuffix(name, mac string) string {
+	octets := strings.Split(strings.ToLower(mac), ":")
+	suffix := strings.Join(octets[max(0, len(octets)-2):], ":")
+	if strings.HasSuffix(strings.ToLower(name), suffix) {
+		return name
 	}
-	return parts[len(parts)-2] + ":" + parts[len(parts)-1]
+	return name + " " + suffix
 }
 
 func populateDevicesAndInterfaces(
-	summary *SiteSummary,
+	summary *unifiv1.SiteSummary,
 	devices []deviceWireEntry,
 	healthEntries []healthWireEntry,
 	enrichedLAN []lanEnrichedWire,
@@ -407,7 +383,11 @@ func populateDevicesAndInterfaces(
 		}
 	}
 
-	dhcpByName := make(map[string]struct{ active, max *uint64 })
+	type dhcpPool struct {
+		enabled     bool
+		active, max *uint64
+	}
+	dhcpByName := make(map[string]dhcpPool)
 	for _, entry := range enrichedLAN {
 		name := strings.TrimSpace(entry.Configuration.Name)
 		if name == "" {
@@ -416,49 +396,51 @@ func populateDevicesAndInterfaces(
 		if name == "" {
 			continue
 		}
-		active := firstUint64(entry.Statistics.DHCPActiveLeases, entry.Details.DHCPActiveLeases, entry.DHCPActiveLeases)
-		maxLeases := firstUint64(entry.Statistics.DHCPMaxLeases, entry.Details.DHCPMaxLeases, entry.DHCPMaxLeases)
-		dhcpByName[name] = struct{ active, max *uint64 }{active: active, max: maxLeases}
+		active := cmp.Or(entry.Statistics.DHCPActiveLeases, entry.Details.DHCPActiveLeases, entry.DHCPActiveLeases)
+		maxLeases := cmp.Or(entry.Statistics.DHCPMaxLeases, entry.Details.DHCPMaxLeases, entry.DHCPMaxLeases)
+		dhcpByName[name] = dhcpPool{enabled: entry.Configuration.Enabled, active: active, max: maxLeases}
 	}
 
 	seenSubnets := make(map[string]struct{})
 
+	deviceName := func(dev deviceWireEntry) string { return cmp.Or(strings.TrimSpace(dev.Name), dev.Model) }
+	nameCounts := make(map[string]int, len(devices))
 	for _, dev := range devices {
-		devName := strings.TrimSpace(dev.Name)
-		if devName == "" {
-			devName = dev.Model
+		nameCounts[deviceName(dev)]++
+	}
+	for _, dev := range devices {
+		devName := deviceName(dev)
+		if nameCounts[devName] > 1 {
+			devName = nameWithMACSuffix(devName, dev.MAC)
 		}
 
-		temps := extractTemperatures(dev)
-		summary.Devices = append(summary.Devices, NetworkDevice{
+		summary.Devices = append(summary.Devices, &unifiv1.NetworkDevice{
 			Name:                devName,
 			Model:               dev.Model,
 			DeviceType:          dev.Type,
 			Version:             dev.Version,
 			Online:              dev.State == 1,
 			UptimeSeconds:       dev.Uptime,
-			CPUPercent:          parseFloatString(dev.SystemStats.CPU),
+			CpuPercent:          parseFloatString(dev.SystemStats.CPU),
 			MemoryPercent:       parseFloatString(dev.SystemStats.Mem),
-			LoadAverage1m:       parseFloatString(dev.SysStats.LoadAvg1),
-			LoadAverage5m:       parseFloatString(dev.SysStats.LoadAvg5),
-			LoadAverage15m:      parseFloatString(dev.SysStats.LoadAvg15),
-			Temperatures:        temps,
+			LoadAverage_1M:      parseFloatString(dev.SysStats.LoadAvg1),
+			LoadAverage_5M:      parseFloatString(dev.SysStats.LoadAvg5),
+			LoadAverage_15M:     parseFloatString(dev.SysStats.LoadAvg15),
+			Temperatures:        extractTemperatures(dev),
 			ActiveClients:       dev.NumSta,
-			SatisfactionPercent: sanitizeSatisfaction(dev.Satisfaction),
+			SatisfactionPercent: nonNegative(dev.Satisfaction),
 		})
 
-		// LAN switch ports (exclude uplink/WAN ports to stay strictly orthogonal).
+		// LAN switch ports. The WAN port is counted under WAN.
 		for _, port := range dev.PortTable {
-			isWAN := port.IsUplink || strings.EqualFold(port.NetworkName, "wan")
-			if isWAN {
+			if port.IsUplink || strings.EqualFold(port.NetworkName, "wan") {
 				continue
 			}
-			summary.LanPorts = append(summary.LanPorts, SwitchPortTelemetry{
+			summary.LanPorts = append(summary.LanPorts, &unifiv1.SwitchPortTelemetry{
 				DeviceName:             devName,
 				PortIndex:              port.PortIdx,
 				Name:                   port.Name,
 				InterfaceName:          port.IfName,
-				IsUplink:               false,
 				Up:                     port.Up,
 				SpeedMegabitsPerSecond: port.Speed,
 				FullDuplex:             port.FullDuplex,
@@ -489,12 +471,11 @@ func populateDevicesAndInterfaces(
 				}
 				maxLeases = enriched.max
 			}
-			summary.LanSubnets = append(summary.LanSubnets, SubnetTelemetry{
+			summary.LanSubnets = append(summary.LanSubnets, &unifiv1.SubnetTelemetry{
 				Name:             name,
-				InterfaceName:    netw.DomainName,
 				Up:               netw.Up,
-				DHCPLeasesActive: active,
-				DHCPLeasesMax:    maxLeases,
+				DhcpLeasesActive: active,
+				DhcpLeasesMax:    maxLeases,
 			})
 		}
 
@@ -527,12 +508,12 @@ func populateDevicesAndInterfaces(
 				}
 				cuInterf = &derived
 			}
-			summary.WifiRadios = append(summary.WifiRadios, WifiRadioTelemetry{
+			summary.WifiRadios = append(summary.WifiRadios, &unifiv1.WifiRadioTelemetry{
 				DeviceName:                            devName,
 				Band:                                  band,
 				Channel:                               channel,
 				ChannelWidthMegahertz:                 width,
-				TxPowerDBM:                            txPower,
+				TxPowerDbm:                            txPower,
 				ChannelUtilizationTotalPercent:        rs.CuTotal,
 				ChannelUtilizationSelfTxPercent:       rs.CuSelfTx,
 				ChannelUtilizationSelfRxPercent:       rs.CuSelfRx,
@@ -549,10 +530,10 @@ func populateDevicesAndInterfaces(
 			if band == "" || ssid == "" {
 				continue
 			}
-			summary.WifiVaps = append(summary.WifiVaps, WifiVapTelemetry{
+			summary.WifiVaps = append(summary.WifiVaps, &unifiv1.WifiVapTelemetry{
 				DeviceName:          devName,
 				Band:                band,
-				SSID:                ssid,
+				Ssid:                ssid,
 				Up:                  vap.Up || strings.EqualFold(vap.State, "RUN"),
 				RxBytes:             vap.RxBytes,
 				TxBytes:             vap.TxBytes,
@@ -561,36 +542,28 @@ func populateDevicesAndInterfaces(
 				TxDropped:           vap.WifiTxDropped,
 				RxDropped:           vap.RxDropped,
 				ActiveClients:       vap.NumSta,
-				AvgClientSignalDBM:  sanitizeSignal(vap.AvgClientSignal),
-				SatisfactionPercent: sanitizeSatisfaction(vap.Satisfaction),
+				AvgClientSignalDbm:  sanitizeSignal(vap.AvgClientSignal),
+				SatisfactionPercent: nonNegative(vap.Satisfaction),
 			})
 		}
 
-		// WAN gateway telemetry (take primary gateway device that reports wan1 or uplink).
-		if summary.Wan == nil && (dev.WAN1 != nil || dev.Uplink != nil) {
-			wan := &WanTelemetry{DeviceName: devName}
-			if dev.WAN1 != nil {
-				wan.Up = dev.WAN1.Up
-				wan.LinkSpeedMegabitsPerSecond = dev.WAN1.Speed
-				wan.RxBytes = dev.WAN1.RxBytes
-				wan.TxBytes = dev.WAN1.TxBytes
-				wan.RxErrors = dev.WAN1.RxErrors
-				wan.TxErrors = dev.WAN1.TxErrors
+		// The gateway is the device that reports wan1. Access points and switches have an uplink too.
+		if summary.Wan == nil && dev.WAN1 != nil {
+			wan := &unifiv1.WanTelemetry{
+				DeviceName:                 devName,
+				Up:                         dev.WAN1.Up,
+				LinkSpeedMegabitsPerSecond: dev.WAN1.Speed,
+				RxBytes:                    dev.WAN1.RxBytes,
+				TxBytes:                    dev.WAN1.TxBytes,
+				RxErrors:                   dev.WAN1.RxErrors,
+				TxErrors:                   dev.WAN1.TxErrors,
 			}
 			if dev.Uplink != nil {
-				if dev.WAN1 == nil {
-					wan.Up = dev.Uplink.Up
-					wan.LinkSpeedMegabitsPerSecond = dev.Uplink.Speed
-					wan.RxBytes = dev.Uplink.RxBytes
-					wan.TxBytes = dev.Uplink.TxBytes
-					wan.RxErrors = dev.Uplink.RxErrors
-					wan.TxErrors = dev.Uplink.TxErrors
-				}
 				wan.UptimeSeconds = dev.Uplink.Uptime
 			}
 			if wanHealth != nil {
-				wan.ISPName = wanHealth.ISPName
-				wan.ASN = wanHealth.ASN
+				wan.IspName = wanHealth.ISPName
+				wan.Asn = wanHealth.ASN
 				if wanHealth.UptimeStats.WAN != nil && wanHealth.UptimeStats.WAN.Uptime != nil {
 					wan.UptimeSeconds = wanHealth.UptimeStats.WAN.Uptime
 				} else if wan.UptimeSeconds == nil && wanHealth.Uptime != nil {
@@ -600,19 +573,14 @@ func populateDevicesAndInterfaces(
 			if wan.UptimeSeconds == nil && wwwHealth != nil && wwwHealth.Uptime != nil {
 				wan.UptimeSeconds = wwwHealth.Uptime
 			}
-			if dev.SpeedtestStatus != nil && dev.SpeedtestStatus.RunDate > 0 &&
-				dev.SpeedtestStatus.XputDownload != nil && dev.SpeedtestStatus.XputUpload != nil {
-				lat := 0.0
-				if dev.SpeedtestStatus.Latency != nil {
-					lat = *dev.SpeedtestStatus.Latency
-				}
-				wan.LatestSpeedtest = &WanSpeedtestSample{
-					RunAt:                  normalizeTimestamp(dev.SpeedtestStatus.RunDate),
-					DownloadMegabitsPerSec: *dev.SpeedtestStatus.XputDownload,
-					UploadMegabitsPerSec:   *dev.SpeedtestStatus.XputUpload,
-					LatencyMilliseconds:    lat,
-					ServerCity:             dev.SpeedtestStatus.Server.City,
-					ServerCountry:          dev.SpeedtestStatus.Server.Country,
+			if test := dev.SpeedtestStatus; test != nil && test.RunDate > 0 && test.XputDownload != nil && test.XputUpload != nil {
+				wan.LatestSpeedtest = &unifiv1.WanSpeedtestSample{
+					RunAt:                     timestamppb.New(normalizeTimestamp(test.RunDate)),
+					DownloadMegabitsPerSecond: *test.XputDownload,
+					UploadMegabitsPerSecond:   *test.XputUpload,
+					LatencyMilliseconds:       test.Latency,
+					ServerCity:                test.Server.City,
+					ServerCountry:             test.Server.Country,
 				}
 			}
 			summary.Wan = wan
@@ -624,11 +592,11 @@ func populateDevicesAndInterfaces(
 		if _, exists := seenSubnets[name]; exists {
 			continue
 		}
-		summary.LanSubnets = append(summary.LanSubnets, SubnetTelemetry{
+		summary.LanSubnets = append(summary.LanSubnets, &unifiv1.SubnetTelemetry{
 			Name:             name,
-			Up:               true,
-			DHCPLeasesActive: enriched.active,
-			DHCPLeasesMax:    enriched.max,
+			Up:               enriched.enabled,
+			DhcpLeasesActive: enriched.active,
+			DhcpLeasesMax:    enriched.max,
 		})
 	}
 	sort.Slice(summary.LanSubnets, func(i, j int) bool {
@@ -636,11 +604,11 @@ func populateDevicesAndInterfaces(
 	})
 }
 
-func extractTemperatures(dev deviceWireEntry) []DeviceTemperature {
+func extractTemperatures(dev deviceWireEntry) []*unifiv1.DeviceTemperature {
 	seen := make(map[string]struct{})
-	out := make([]DeviceTemperature, 0, len(dev.Temperatures))
+	out := make([]*unifiv1.DeviceTemperature, 0, len(dev.Temperatures))
 	for _, t := range dev.Temperatures {
-		if t.Value == nil || math.IsNaN(*t.Value) || math.IsInf(*t.Value, 0) {
+		if t.Value == nil {
 			continue
 		}
 		sensor := normalizeSensorName(t.Name)
@@ -648,13 +616,13 @@ func extractTemperatures(dev deviceWireEntry) []DeviceTemperature {
 			continue
 		}
 		seen[sensor] = struct{}{}
-		out = append(out, DeviceTemperature{
+		out = append(out, &unifiv1.DeviceTemperature{
 			Sensor:  sensor,
 			Celsius: *t.Value,
 		})
 	}
 	if len(out) == 0 && dev.GeneralTemperature != nil {
-		out = append(out, DeviceTemperature{
+		out = append(out, &unifiv1.DeviceTemperature{
 			Sensor:  "general",
 			Celsius: *dev.GeneralTemperature,
 		})
@@ -662,48 +630,11 @@ func extractTemperatures(dev deviceWireEntry) []DeviceTemperature {
 	return out
 }
 
-func sanitizeSatisfaction(v *float64) *float64 {
-	if v == nil || *v < 0 {
-		return nil
-	}
-	return v
-}
-
 func sanitizeSignal(v *float64) *float64 {
 	if v == nil || *v >= 0 {
 		return nil
 	}
 	return v
-}
-
-func firstFloat(vals ...*float64) *float64 {
-	for _, v := range vals {
-		if v != nil {
-			return v
-		}
-	}
-	return nil
-}
-
-func firstUint64(vals ...*uint64) *uint64 {
-	for _, v := range vals {
-		if v != nil {
-			return v
-		}
-	}
-	return nil
-}
-
-func (c *Client) readAPIKey() (string, error) {
-	raw, err := os.ReadFile(c.apiKeyFile)
-	if err != nil {
-		return "", fmt.Errorf("read unifi api key file: %w", err)
-	}
-	key := strings.TrimSpace(string(raw))
-	if key == "" {
-		return "", fmt.Errorf("unifi api key file is empty")
-	}
-	return key, nil
 }
 
 func (c *Client) readCredentials() (string, string, error) {
@@ -770,23 +701,12 @@ func (c *Client) ensureSession(ctx context.Context, forceRefresh bool) (string, 
 	return c.csrfToken, nil
 }
 
-func (c *Client) fetchBytes(ctx context.Context, path string) ([]byte, error) {
-	if c.credentialsFile != "" {
-		return c.fetchBytesSession(ctx, path)
-	}
-	apiKey, err := c.readAPIKey()
-	if err != nil {
-		return nil, err
-	}
-	return c.doGET(ctx, path, apiKey, "")
-}
-
-func (c *Client) fetchBytesSession(ctx context.Context, path string) ([]byte, error) {
+func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
 	csrf, err := c.ensureSession(ctx, false)
 	if err != nil {
 		return nil, err
 	}
-	body, err := c.doGET(ctx, path, "", csrf)
+	body, err := c.sendGET(ctx, path, csrf)
 	if err == nil {
 		return body, nil
 	}
@@ -796,19 +716,16 @@ func (c *Client) fetchBytesSession(ctx context.Context, path string) ([]byte, er
 		if loginErr != nil {
 			return nil, loginErr
 		}
-		return c.doGET(ctx, path, "", csrf)
+		return c.sendGET(ctx, path, csrf)
 	}
 	return nil, err
 }
 
-func (c *Client) doGET(ctx context.Context, path, apiKey, csrfToken string) ([]byte, error) {
+func (c *Client) sendGET(ctx context.Context, path, csrfToken string) ([]byte, error) {
 	endpoint := c.baseURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build unifi request %s: %w", path, err)
-	}
-	if apiKey != "" {
-		req.Header.Set("X-API-KEY", apiKey)
 	}
 	if csrfToken != "" {
 		req.Header.Set("X-CSRF-Token", csrfToken)
@@ -832,7 +749,7 @@ func (c *Client) doGET(ctx context.Context, path, apiKey, csrfToken string) ([]b
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, out any) error {
-	body, err := c.fetchBytes(ctx, path)
+	body, err := c.get(ctx, path)
 	if err != nil {
 		return err
 	}

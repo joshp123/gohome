@@ -1,18 +1,17 @@
 # UniFi Network Plugin
 
-Read-only network telemetry from a local UniFi OS / Network controller. Supports local-only View-Only (`Viewer`) session-cookie authentication (`credentials_file`, preferred) or `X-API-KEY` (`api_key_file`), with optional leaf TLS certificate SHA-256 pinning (`tls_cert_sha256`).
+Read-only network telemetry from a local UniFi OS / Network controller. Signs in as a local-only View-Only (`Viewer`) user (`credentials_file`). For a self-signed controller, pin its leaf certificate (`tls_cert_sha256`).
 
 ## Capabilities
 
-- Orthogonal LAN, Wi-Fi, WAN, and router hardware telemetry.
+- LAN, Wi-Fi, WAN, router hardware and per-client telemetry.
 - Zero sites, domains, destinations, DNS query logs, or DPI categories exported.
 - Uses verified 64-bit hardware switch and Wi-Fi VAP byte counters (avoiding swapped UDM switch packet counters and L3-only bridge counters).
-- One-shot historical speedtest backfill via `gohome backfill unifi`.
 
 ## Limits
 
 - Strictly read-only. Never mutates controller configuration, never triggers speedtests, and never disconnects clients.
-- On UniFi OS 6.0+, Network API keys require Owner/Super Admin; use a local-only Viewer account via `credentials_file` for true read-only access.
+- No API keys: on UniFi OS 6.0+ they belong to an Owner or Super Admin, so they could do more than read.
 
 ## RPCs
 
@@ -21,7 +20,7 @@ Read-only network telemetry from a local UniFi OS / Network controller. Supports
 
 ## Metrics
 
-Orthogonal infrastructure and per-device metrics (zero domains, URLs, destinations, DNS query logs, or DPI categories):
+Infrastructure and per-client metrics (zero domains, URLs, destinations, DNS query logs, or DPI categories):
 
 - LAN:
   - `gohome_unifi_lan_clients_active{site}`

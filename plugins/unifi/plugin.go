@@ -12,7 +12,7 @@ import (
 //go:embed AGENTS.md
 var agentsMD string
 
-// Plugin reads orthogonal LAN, Wi-Fi, WAN, and router hardware telemetry from a local UniFi controller.
+// Plugin reads LAN, Wi-Fi, WAN, device and per-client telemetry from a local UniFi controller.
 type Plugin struct {
 	client        *Client
 	health        core.HealthStatus
@@ -25,12 +25,10 @@ func NewPlugin(cfg *unifiv1.UniFiConfig) (Plugin, bool) {
 		return Plugin{}, false
 	}
 	client, err := NewClient(ClientConfig{
-		BaseURL:            cfg.GetBaseUrl(),
-		APIKeyFile:         cfg.GetApiKeyFile(),
-		CredentialsFile:    cfg.GetCredentialsFile(),
-		Site:               cfg.GetSite(),
-		InsecureSkipVerify: cfg.GetInsecureSkipVerify(),
-		TLSCertSHA256:      cfg.GetTlsCertSha256(),
+		BaseURL:         cfg.GetBaseUrl(),
+		CredentialsFile: cfg.GetCredentialsFile(),
+		Site:            cfg.GetSite(),
+		TLSCertSHA256:   cfg.GetTlsCertSha256(),
 	})
 	if err != nil {
 		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true

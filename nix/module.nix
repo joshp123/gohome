@@ -136,10 +136,6 @@ ${lib.concatMapStringsSep "\n" (cover: ''
     unifi {
       base_url: ${textprotoString cfg.plugins.unifi.baseUrl}
       site: ${textprotoString cfg.plugins.unifi.site}
-      insecure_skip_verify: ${if cfg.plugins.unifi.insecureSkipVerify then "true" else "false"}
-  '' + optionalString (cfg.plugins.unifi.apiKeyFile != null) ''
-      api_key_file: ${textprotoString cfg.plugins.unifi.apiKeyFile}
-  '' + optionalString (cfg.plugins.unifi.credentialsFile != null) ''
       credentials_file: ${textprotoString cfg.plugins.unifi.credentialsFile}
   '' + optionalString (cfg.plugins.unifi.tlsCertSha256 != null) ''
       tls_cert_sha256: ${textprotoString cfg.plugins.unifi.tlsCertSha256}
@@ -520,25 +516,14 @@ in
             example = "https://192.0.2.1";
             description = "UniFi OS / Network controller origin";
           };
-          apiKeyFile = mkOption {
-            type = types.nullOr types.path;
-            default = null;
-            description = "Optional path to a read-only file holding a UniFi Network API key";
-          };
           credentialsFile = mkOption {
-            type = types.nullOr types.path;
-            default = null;
-            description = "Optional path to a one-line username:password file for local-only Viewer session auth (preferred)";
+            type = types.path;
+            description = "Path to a one-line username:password file for a local-only Viewer";
           };
           site = mkOption {
             type = types.str;
             default = "default";
             description = "UniFi site name";
-          };
-          insecureSkipVerify = mkOption {
-            type = types.bool;
-            default = false;
-            description = "Skip TLS verification when tlsCertSha256 is unset";
           };
           tlsCertSha256 = mkOption {
             type = types.nullOr types.str;
@@ -683,10 +668,6 @@ in
         assertion = cfg.plugins.shelly == null || cfg.plugins.shelly.covers != { };
         message = "services.gohome.plugins.shelly.covers must list at least one cover";
       }
-      {
-        assertion = cfg.plugins.unifi == null || cfg.plugins.unifi.apiKeyFile != null || cfg.plugins.unifi.credentialsFile != null;
-        message = "services.gohome.plugins.unifi requires either credentialsFile or apiKeyFile";
-      }
     ];
 
     users.users.gohome = {
@@ -707,8 +688,7 @@ in
         ++ lib.optional (cfg.plugins.growatt != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.growatt.tokenFile}"
         ++ lib.optional (cfg.plugins.roborock != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.roborock.bootstrapFile}"
         ++ lib.optional (cfg.plugins.hikvision != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.hikvision.credentialsFile}"
-        ++ lib.optional (cfg.plugins.unifi != null && cfg.plugins.unifi.apiKeyFile != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.unifi.apiKeyFile}"
-        ++ lib.optional (cfg.plugins.unifi != null && cfg.plugins.unifi.credentialsFile != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.unifi.credentialsFile}"
+        ++ lib.optional (cfg.plugins.unifi != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.unifi.credentialsFile}"
         ++ lib.optional (cfg.plugins.lgtv != null) "${pkgs.coreutils}/bin/test -r ${cfg.plugins.lgtv.sshKeyFile}"
         ;
     in {

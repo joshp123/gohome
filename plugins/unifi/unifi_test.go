@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	unifiv1 "github.com/joshp123/gohome/proto/gen/plugins/unifi/v1"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -156,7 +156,7 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 	}
 	client.nowFunc = func() time.Time { return time.Unix(1797225050, 0).UTC() }
 
-	summary, err := client.FetchSiteSummary(context.Background())
+	summary, clients, err := client.FetchSiteSummary(context.Background())
 	if err != nil {
 		t.Fatalf("FetchSiteSummary failed: %v", err)
 	}
@@ -167,40 +167,40 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 		t.Fatalf("unexpected client counts: wired=%d wireless=%d", summary.WiredClients, summary.WirelessClients)
 	}
 	if len(summary.LanPorts) != 1 || summary.LanPorts[0].PortIndex != 1 {
-		t.Fatalf("expected only non-uplink LAN port 1, got %+v", summary.LanPorts)
+		t.Fatalf("expected only non-uplink LAN port 1, got %v", summary.LanPorts)
 	}
-	if len(summary.LanSubnets) != 1 || summary.LanSubnets[0].DHCPLeasesActive == nil || *summary.LanSubnets[0].DHCPLeasesActive != 14 {
-		t.Fatalf("expected enriched DHCP active leases=14, got %+v", summary.LanSubnets)
+	if len(summary.LanSubnets) != 1 || summary.LanSubnets[0].DhcpLeasesActive == nil || *summary.LanSubnets[0].DhcpLeasesActive != 14 {
+		t.Fatalf("expected enriched DHCP active leases=14, got %v", summary.LanSubnets)
 	}
 	if len(summary.WifiRadios) != 1 || summary.WifiRadios[0].Channel == nil || *summary.WifiRadios[0].Channel != 40 {
-		t.Fatalf("expected actual radio channel 40 (not configured 100), got %+v", summary.WifiRadios)
+		t.Fatalf("expected actual radio channel 40 (not configured 100), got %v", summary.WifiRadios)
 	}
 	if len(summary.WifiVaps) != 1 || summary.WifiVaps[0].TxDropped == nil || *summary.WifiVaps[0].TxDropped != 42 {
-		t.Fatalf("expected wifi_tx_dropped=42 (not bogus tx_dropped), got %+v", summary.WifiVaps)
+		t.Fatalf("expected wifi_tx_dropped=42 (not bogus tx_dropped), got %v", summary.WifiVaps)
 	}
 	if len(summary.WifiBandSummaries) != 1 || summary.WifiBandSummaries[0].WeakSignalClients != 1 || summary.WifiBandSummaries[0].Anomalies != 2 {
-		t.Fatalf("unexpected wifi band summary: %+v", summary.WifiBandSummaries)
+		t.Fatalf("unexpected wifi band summary: %v", summary.WifiBandSummaries)
 	}
-	if len(summary.Clients) != 3 {
-		t.Fatalf("expected 3 per-device clients, got %d", len(summary.Clients))
+	if len(clients) != 3 {
+		t.Fatalf("expected 3 per-device clients, got %d", len(clients))
 	}
-	if summary.Clients[0].Name != "fsociety-nas" || summary.Clients[0].DownloadBytes == nil || *summary.Clients[0].DownloadBytes != 40000 || summary.Clients[0].UploadBytes == nil || *summary.Clients[0].UploadBytes != 10000 {
-		t.Fatalf("unexpected wired client bytes/direction: %+v", summary.Clients[0])
+	if clients[0].Name != "fsociety-nas" || clients[0].DownloadBytes == nil || *clients[0].DownloadBytes != 40000 || clients[0].UploadBytes == nil || *clients[0].UploadBytes != 10000 {
+		t.Fatalf("unexpected wired client bytes/direction: %v", clients[0])
 	}
-	if summary.Clients[1].Name != "Workstation 44:02" || summary.Clients[2].Name != "Workstation 44:03" {
-		t.Fatalf("expected duplicate client names to be disambiguated by MAC suffix, got %q and %q", summary.Clients[1].Name, summary.Clients[2].Name)
+	if clients[1].Name != "Workstation 44:02" || clients[2].Name != "Workstation 44:03" {
+		t.Fatalf("expected duplicate client names to be disambiguated by MAC suffix, got %q and %q", clients[1].Name, clients[2].Name)
 	}
-	if summary.Clients[1].TxRateMegabits == nil || *summary.Clients[1].TxRateMegabits != 866.0 || summary.Clients[1].NSS == nil || *summary.Clients[1].NSS != 2 {
-		t.Fatalf("unexpected wireless PHY parsing: %+v", summary.Clients[1])
+	if clients[1].TxRateMegabits == nil || *clients[1].TxRateMegabits != 866.0 || clients[1].NSS == nil || *clients[1].NSS != 2 {
+		t.Fatalf("unexpected wireless PHY parsing: %v", clients[1])
 	}
-	if summary.Clients[1].TxRetries == nil || *summary.Clients[1].TxRetries != 12 || summary.Clients[2].TxRetries == nil || *summary.Clients[2].TxRetries != 95 {
-		t.Fatalf("expected raw tx_retries merged from stat/sta, got %+v / %+v", summary.Clients[1].TxRetries, summary.Clients[2].TxRetries)
+	if clients[1].TxRetries == nil || *clients[1].TxRetries != 12 || clients[2].TxRetries == nil || *clients[2].TxRetries != 95 {
+		t.Fatalf("expected raw tx_retries merged from stat/sta, got %v / %v", clients[1].TxRetries, clients[2].TxRetries)
 	}
 	if len(summary.Devices) != 1 || len(summary.Devices[0].Temperatures) != 2 {
-		t.Fatalf("expected 2 hardware temperatures, got %+v", summary.Devices)
+		t.Fatalf("expected 2 hardware temperatures, got %v", summary.Devices)
 	}
-	if summary.Wan == nil || summary.Wan.LatestSpeedtest == nil || summary.Wan.LatestSpeedtest.DownloadMegabitsPerSec != 915.0 {
-		t.Fatalf("unexpected WAN speedtest: %+v", summary.Wan)
+	if summary.Wan == nil || summary.Wan.LatestSpeedtest == nil || summary.Wan.LatestSpeedtest.DownloadMegabitsPerSecond != 915.0 {
+		t.Fatalf("unexpected WAN speedtest: %v", summary.Wan)
 	}
 
 	// Verify Prometheus collector gathers cleanly without duplicate descriptors or panics.
@@ -285,21 +285,12 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 		}
 	}
 
-	// Verify speedtest backfill posts valid Prometheus import lines.
-	var importedBody string
-	vmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		importedBody = string(raw)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer vmSrv.Close()
-
-	n, err := BackfillSpeedtests(context.Background(), client, vmSrv.URL)
-	if err != nil || n != 1 {
-		t.Fatalf("BackfillSpeedtests got n=%d err=%v", n, err)
+	history, err := client.FetchSpeedtestHistory(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(importedBody, `gohome_unifi_wan_speedtest_download_megabits_per_second{instance="gohome",job="gohome",source="unifi",site="default"} 900.500 1797137926000`) {
-		t.Fatalf("unexpected imported payload:\n%s", importedBody)
+	if len(history) != 1 || history[0].DownloadMegabitsPerSecond != 900.5 || history[0].RunAt.AsTime().UnixMilli() != 1797137926000 {
+		t.Fatalf("speedtest history: %v", history)
 	}
 
 	// Verify wrong TLS fingerprint is rejected.
@@ -311,7 +302,7 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient bad fingerprint: %v", err)
 	}
-	if _, err := badClient.FetchSiteSummary(context.Background()); err == nil {
+	if _, _, err := badClient.FetchSiteSummary(context.Background()); err == nil {
 		t.Fatalf("expected TLS fingerprint mismatch error, got nil")
 	}
 }
@@ -319,4 +310,20 @@ func TestClientSessionAuthPinnedTLSAndOrthogonalTelemetry(t *testing.T) {
 func hasValidCookie(r *http.Request) bool {
 	c, err := r.Cookie("TOKEN")
 	return err == nil && c.Value == "tok-valid"
+}
+
+// An access point also has an uplink, and may come first in the controller's list.
+func TestWANComesFromTheGateway(t *testing.T) {
+	summary := &unifiv1.SiteSummary{}
+	populateDevicesAndInterfaces(summary, []deviceWireEntry{
+		{MAC: "00:11:22:33:44:01", Model: "U6", Uplink: &uplinkWireEntry{}},
+		{MAC: "00:11:22:33:44:02", Model: "U6", Uplink: &uplinkWireEntry{}},
+		{MAC: "00:11:22:33:44:03", Name: "ExampleGateway", WAN1: &portWireEntry{Up: true}},
+	}, nil, nil)
+	if summary.Wan.GetDeviceName() != "ExampleGateway" || !summary.Wan.GetUp() {
+		t.Fatalf("WAN: %v", summary.Wan)
+	}
+	if first, second := summary.Devices[0].Name, summary.Devices[1].Name; first != "U6 44:01" || second != "U6 44:02" {
+		t.Fatalf("two unnamed access points are called %q and %q", first, second)
+	}
 }

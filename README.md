@@ -19,7 +19,7 @@ Every plugin implements the compile-time `core.Plugin` contract (`internal/core/
 
 When `services.gohome.monitoring.enable` is `true` (the default), the NixOS module runs VictoriaMetrics (`127.0.0.1:8428`, mounted at `/vm`, 100-year retention). VictoriaMetrics scrapes `/metrics/core` and each `/metrics/<plugin_id>` independently (at 15s, 30s, or 60s intervals depending on the source) so one slow or failing integration cannot drop another source's readings.
 
-`gohome backfill` imports historical readings directly into VictoriaMetrics for `growatt` and `unifi`.
+`gohome backfill` imports historical readings directly into VictoriaMetrics for `growatt`.
 
 ### Declarative dashboards (Grafana)
 
@@ -53,7 +53,7 @@ Cloud integrations with rotating OAuth refresh tokens (`tado`, `daikin`, and `we
 | `hikvision` | Read-only | Local ISAPI (Digest auth) | Camera status, live snapshots, recorded frames, event and alarm streams |
 | `casambi` | Read-only | Local gRPC bridge | Lights, scenes, switches, and switch presses |
 | `brother` | Read-only | Local HTTP CSV | Printer toner, drum, page counts, paper jams, and recent errors |
-| `unifi` | Read-only | Local HTTPS API key | UniFi site, subsystem health, device, and client telemetry |
+| `unifi` | Read-only | Local HTTPS, Viewer login | LAN, Wi-Fi, WAN, device and per-client telemetry |
 
 ### Standalone nodes (`nodes/`)
 

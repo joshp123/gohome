@@ -7,19 +7,13 @@ option go_package = "github.com/joshp123/gohome/proto/gen/plugins/unifi/v1;unifi
 import "google/protobuf/timestamp.proto";
 
 // UniFiConfig configures read-only scraping of a local UniFi OS / Network
-// controller using either a local-only View-Only user (credentials_file)
-// or an X-API-KEY secret file (api_key_file).
+// controller as a local-only View-Only user.
 message UniFiConfig {
   // Controller origin, e.g. "https://192.0.2.1".
   string base_url = 1;
-  // Optional path to a read-only file holding a UniFi Network API key.
-  string api_key_file = 2;
   // UniFi site name (defaults to "default").
   string site = 3;
-  // Skip TLS verification when tls_cert_sha256 is unset.
-  bool insecure_skip_verify = 4;
-  // Optional path to a one-line "username:password" file for local-only
-  // Viewer session-cookie authentication (preferred over admin API keys).
+  // Path to a one-line "username:password" file for a local-only Viewer.
   string credentials_file = 5;
   // Optional lowercase hex SHA-256 fingerprint of the controller leaf TLS
   // certificate. When set, connections verify the exact certificate hash
@@ -27,12 +21,14 @@ message UniFiConfig {
   string tls_cert_sha256 = 6;
 }
 
+// SwitchPortTelemetry has no packet counters: UniFi Dream Machine switch
+// drivers swap rx_packets and tx_packets on all ports.
 message SwitchPortTelemetry {
+  reserved 5;
   string device_name = 1;
   uint32 port_index = 2;
   string name = 3;
   string interface_name = 4;
-  bool is_uplink = 5;
   bool up = 6;
   optional double speed_megabits_per_second = 7;
   bool full_duplex = 8;
@@ -45,8 +41,8 @@ message SwitchPortTelemetry {
 }
 
 message SubnetTelemetry {
+  reserved 2;
   string name = 1;
-  string interface_name = 2;
   bool up = 3;
   optional uint64 dhcp_leases_active = 4;
   optional uint64 dhcp_leases_max = 5;
@@ -94,7 +90,7 @@ message WanSpeedtestSample {
   google.protobuf.Timestamp run_at = 1;
   double download_megabits_per_second = 2;
   double upload_megabits_per_second = 3;
-  double latency_milliseconds = 4;
+  optional double latency_milliseconds = 4;
   string server_city = 5;
   string server_country = 6;
 }

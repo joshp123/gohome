@@ -9,10 +9,10 @@ let
   targets = genAttrs localSources (_: "127.0.0.1:${toString cfg.httpPort}") // cfg.remotePlugins;
 
   # Sources whose stamped readings are stored at their own time: Daikin's electricity per two hours, day and
-  # month at the period's start, Roborock's run records at the run's end, P1's power-failure event log
-  # at each outage's restore time, and UniFi's settled 5-minute per-device WAN traffic buckets at bucket close.
+  # month at the period's start, Roborock's run records at the run's end, and P1's power-failure event log
+  # at each outage's restore time.
   # Live gauges without explicit timestamps still use scrape time.
-  honourTimestamps = [ "daikin" "roborock" "p1_homewizard" "unifi" ];
+  honourTimestamps = [ "daikin" "roborock" "p1_homewizard" ];
 
   # Per-source scrape intervals: keep fast local/live telemetry at 15s, moderate local/bridge sources at 30s,
   # and slow cloud-throttled sources at 60s to avoid pointless disk churn and local RPC bursts.

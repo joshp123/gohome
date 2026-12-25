@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	unifiv1 "github.com/joshp123/gohome/proto/gen/plugins/unifi/v1"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -23,15 +24,13 @@ type clientTrafficCounters struct {
 	totals  map[string]clientBytes
 }
 
-func (c *MetricsCollector) collectClientWAN(ctx context.Context, summary SiteSummary, ch chan<- prometheus.Metric) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	now := summary.ObservedAt
+// collectClientWAN needs c.mu.
+func (c *MetricsCollector) collectClientWAN(ctx context.Context, summary *unifiv1.SiteSummary, connected []NetworkClientTelemetry, ch chan<- prometheus.Metric) error {
+	now := summary.ObservedAt.AsTime()
 	start := now.Truncate(trafficWindow)
 	previous := start.Add(-trafficWindow)
-	clients := make(map[string]NetworkClientTelemetry, len(summary.Clients))
-	for _, cli := range summary.Clients {
+	clients := make(map[string]NetworkClientTelemetry, len(connected))
+	for _, cli := range connected {
 		clients[cli.MAC] = cli
 	}
 
@@ -40,9 +39,6 @@ func (c *MetricsCollector) collectClientWAN(ctx context.Context, summary SiteSum
 		counters.windows = make(map[time.Time]map[string]clientBytes)
 	}
 	for t := range counters.windows {
-		if t.After(start) {
-			return // A concurrent scrape already crossed this boundary.
-		}
 		if t.Before(previous) {
 			delete(counters.windows, t)
 		}
@@ -50,7 +46,7 @@ func (c *MetricsCollector) collectClientWAN(ctx context.Context, summary SiteSum
 	if counters.windows[previous] != nil {
 		closed, err := c.client.readClientTraffic(ctx, previous, start, clients)
 		if err != nil {
-			return
+			return err
 		}
 		counters.observe(previous, closed)
 		if now.Sub(start) >= time.Minute {
@@ -59,7 +55,7 @@ func (c *MetricsCollector) collectClientWAN(ctx context.Context, summary SiteSum
 	}
 	current, err := c.client.readClientTraffic(ctx, start, start.Add(trafficWindow), clients)
 	if err != nil {
-		return
+		return err
 	}
 	counters.observe(start, current)
 
@@ -69,14 +65,11 @@ func (c *MetricsCollector) collectClientWAN(ctx context.Context, summary SiteSum
 		}
 	}
 	for mac, cli := range clients {
-		conn := "wifi"
-		if cli.IsWired {
-			conn = "wired"
-		}
 		total := counters.totals[mac]
-		ch <- prometheus.MustNewConstMetric(c.clientWanDownDesc, prometheus.CounterValue, float64(total.down), summary.Site, mac, cli.Name, conn)
-		ch <- prometheus.MustNewConstMetric(c.clientWanUpDesc, prometheus.CounterValue, float64(total.up), summary.Site, mac, cli.Name, conn)
+		ch <- prometheus.MustNewConstMetric(clientWanDownDesc, prometheus.CounterValue, float64(total.down), summary.Site, mac, cli.Name, cli.connection())
+		ch <- prometheus.MustNewConstMetric(clientWanUpDesc, prometheus.CounterValue, float64(total.up), summary.Site, mac, cli.Name, cli.connection())
 	}
+	return nil
 }
 
 func (c *clientTrafficCounters) observe(start time.Time, readings map[string]clientBytes) {
