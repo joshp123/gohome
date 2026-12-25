@@ -99,19 +99,20 @@ func TestRateLimitAndAuditLog(t *testing.T) {
 	dir := t.TempDir()
 	ratePath := filepath.Join(dir, "rate.json")
 	auditPath := filepath.Join(dir, "audit.jsonl")
-	limit := &actuationv1.RateLimit{MaxCalls: 2, WindowSeconds: 600}
+	rule := &actuationv1.DeviceActionRule{PluginId: "tado", Action: "set_temperature", AllowedTargets: []string{"*"},
+		RateLimit: &actuationv1.RateLimit{MaxCalls: 2, WindowSeconds: 600}}
 	now := time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
 
-	if err := CheckAndRecordRateLimit(ratePath, "tado.set_temperature.living_room", limit, now, false); err != nil {
+	if err := CheckAndRecordRateLimit(ratePath, rule, now, false); err != nil {
 		t.Fatalf("call 1 failed: %v", err)
 	}
-	if err := CheckAndRecordRateLimit(ratePath, "tado.set_temperature.living_room", limit, now.Add(time.Minute), false); err != nil {
+	if err := CheckAndRecordRateLimit(ratePath, rule, now.Add(time.Minute), false); err != nil {
 		t.Fatalf("call 2 failed: %v", err)
 	}
-	if err := CheckAndRecordRateLimit(ratePath, "tado.set_temperature.living_room", limit, now.Add(2*time.Minute), false); err == nil {
+	if err := CheckAndRecordRateLimit(ratePath, rule, now.Add(2*time.Minute), false); err == nil {
 		t.Fatalf("expected call 3 within window to hit rate limit")
 	}
-	if err := CheckAndRecordRateLimit(ratePath, "tado.set_temperature.living_room", limit, now.Add(11*time.Minute), false); err != nil {
+	if err := CheckAndRecordRateLimit(ratePath, rule, now.Add(11*time.Minute), false); err != nil {
 		t.Fatalf("call after window expired should succeed: %v", err)
 	}
 

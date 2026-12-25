@@ -20,7 +20,8 @@ message NumericBounds {
   optional double max_value = 2;
 }
 
-// RateLimit caps repeated writes to a device rule within a rolling window.
+// RateLimit caps the writes that match one rule within a rolling window. All
+// of the rule's targets share the count.
 message RateLimit {
   uint32 max_calls = 1;
   uint32 window_seconds = 2;
@@ -50,7 +51,7 @@ message DeviceActionRule {
   string approval_login_id = 8;
 }
 
-// ActuationPolicy is the Nix-declared write policy evaluated by gohome-act.
+// ActuationPolicy is the write policy evaluated by gohome-act.
 message ActuationPolicy {
   string audit_log_path = 1;
   string rate_limit_state_path = 2;

@@ -2,11 +2,11 @@ package actuation
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // AuditEntry records one attempted device write in append-only JSONL form.
@@ -20,6 +20,7 @@ type AuditEntry struct {
 	Parameters      map[string]string `json:"parameters,omitempty"`
 	HouseAway       bool              `json:"house_away"`
 	DryRun          bool              `json:"dry_run"`
+	Reason          string            `json:"reason,omitempty"`
 	Tier            string            `json:"tier"`
 	Decision        string            `json:"decision"`
 	ApprovalLeaseID string            `json:"approval_lease_id,omitempty"`
@@ -28,13 +29,10 @@ type AuditEntry struct {
 	Error           string            `json:"error,omitempty"`
 }
 
-// AppendAuditEntry appends one typed JSONL record to path (no-op if path is empty).
+// AppendAuditEntry appends one typed JSONL record to path.
 func AppendAuditEntry(path string, entry AuditEntry) error {
 	if strings.TrimSpace(path) == "" {
-		return nil
-	}
-	if entry.TimestampUTC == "" {
-		entry.TimestampUTC = time.Now().UTC().Format(time.RFC3339)
+		return errors.New("no audit log: set audit_log_path in the policy, or --audit-log")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create audit log dir: %w", err)

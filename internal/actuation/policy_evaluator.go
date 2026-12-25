@@ -2,6 +2,7 @@ package actuation
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ type ActionRequest struct {
 }
 
 // PolicyDecision is the deterministic outcome of evaluating an ActionRequest
-// against a Nix-declared ActuationPolicy.
+// against an ActuationPolicy.
 type PolicyDecision struct {
 	Allowed         bool
 	RequireApproval bool
@@ -49,14 +50,6 @@ func LoadPolicy(path string) (*actuationv1.ActuationPolicy, error) {
 // Evaluate applies deny-by-default rules, target allowlists, hard numeric
 // bounds, and away-from-home escalation.
 func Evaluate(policy *actuationv1.ActuationPolicy, req ActionRequest) PolicyDecision {
-	if policy == nil {
-		return PolicyDecision{
-			Allowed:       false,
-			EffectiveTier: actuationv1.ActionTier_ACTION_TIER_DENIED,
-			DenyReason:    "no actuation policy loaded (writes are denied by default)",
-		}
-	}
-
 	var matched *actuationv1.DeviceActionRule
 	for _, rule := range policy.GetRules() {
 		if !strings.EqualFold(rule.GetPluginId(), req.PluginID) {
@@ -124,7 +117,7 @@ func Evaluate(policy *actuationv1.ActuationPolicy, req ActionRequest) PolicyDeci
 	}
 
 	approvalLogin := strings.TrimSpace(matched.GetApprovalLoginId())
-	if approvalLogin == "" && policy.GetAgentKeyring() != nil {
+	if approvalLogin == "" {
 		approvalLogin = strings.TrimSpace(policy.GetAgentKeyring().GetLoginId())
 	}
 
@@ -138,22 +131,20 @@ func Evaluate(policy *actuationv1.ActuationPolicy, req ActionRequest) PolicyDeci
 }
 
 func targetAllowed(allowed []string, target string) bool {
-	if len(allowed) == 0 {
-		return false
-	}
-	needle := normalizeTarget(target)
+	needle := NormalizeTarget(target)
 	for _, entry := range allowed {
 		if strings.TrimSpace(entry) == "*" {
 			return true
 		}
-		if normalizeTarget(entry) == needle {
+		if NormalizeTarget(entry) == needle {
 			return true
 		}
 	}
 	return false
 }
 
-func normalizeTarget(s string) string {
+// NormalizeTarget makes "Living Room", "living-room" and "living_room" the same target.
+func NormalizeTarget(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.ReplaceAll(s, " ", "_")
 	s = strings.ReplaceAll(s, "-", "_")
@@ -164,19 +155,26 @@ type rateLimitState struct {
 	Buckets map[string][]int64 `json:"buckets"`
 }
 
-// CheckAndRecordRateLimit enforces a rolling-window call cap stored in a local JSON file.
-func CheckAndRecordRateLimit(statePath, ruleKey string, limit *actuationv1.RateLimit, now time.Time, dryRun bool) error {
-	if limit == nil || limit.GetMaxCalls() == 0 || limit.GetWindowSeconds() == 0 {
+// CheckAndRecordRateLimit enforces the rule's rolling-window call cap, stored in a local JSON file. All targets of a rule
+// share one count, because a device can be named in several ways.
+func CheckAndRecordRateLimit(statePath string, rule *actuationv1.DeviceActionRule, now time.Time, dryRun bool) error {
+	limit := rule.GetRateLimit()
+	if limit.GetMaxCalls() == 0 || limit.GetWindowSeconds() == 0 {
 		return nil
 	}
 	if strings.TrimSpace(statePath) == "" {
-		return nil
+		return errors.New("the policy has a rate_limit but no rate_limit_state_path")
 	}
+	ruleKey := strings.ToLower(fmt.Sprintf("%s.%s %s", rule.GetPluginId(), rule.GetAction(), strings.Join(rule.GetAllowedTargets(), ",")))
 
 	state := rateLimitState{Buckets: make(map[string][]int64)}
-	if raw, err := os.ReadFile(statePath); err == nil && len(raw) > 0 {
-		if unmarshalErr := json.Unmarshal(raw, &state); unmarshalErr != nil {
-			return fmt.Errorf("parse rate-limit state %q: %w", statePath, unmarshalErr)
+	raw, err := os.ReadFile(statePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read rate-limit state: %w", err)
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return fmt.Errorf("parse rate-limit state %q: %w", statePath, err)
 		}
 		if state.Buckets == nil {
 			state.Buckets = make(map[string][]int64)

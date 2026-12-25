@@ -8,24 +8,13 @@ import (
 	"strings"
 )
 
-// Approver requests interactive human approval for high-impact device writes.
-type Approver interface {
-	RequestApproval(ctx context.Context, loginID, taskID, reason string) (leaseID string, release func(), err error)
-}
-
-// AgentKeyringApprover uses the installed agent-keyring CLI to request a human
-// Touch ID / Face ID approval lease and release it once the write completes.
-type AgentKeyringApprover struct {
-	BinaryPath string
-}
-
-// RequestApproval executes `agent-keyring lease <loginID> --task <taskID> --reason <reason>`
-// and returns the granted lease ID plus a release callback.
-func (a AgentKeyringApprover) RequestApproval(ctx context.Context, loginID, taskID, reason string) (string, func(), error) {
-	if strings.TrimSpace(loginID) == "" {
+// RequestKeyringApproval asks for a human Touch ID / Face ID approval with the installed agent-keyring CLI
+// (`agent-keyring lease <loginID> --task <taskID> --reason <reason>`). It returns the lease and a function that
+// releases it once the write completes.
+func RequestKeyringApproval(ctx context.Context, binary, loginID, taskID, reason string) (string, func(), error) {
+	if loginID == "" {
 		return "", func() {}, fmt.Errorf("high-impact action requires an agent-keyring login_id in policy")
 	}
-	binary := strings.TrimSpace(a.BinaryPath)
 	if binary == "" {
 		binary = "agent-keyring"
 	}

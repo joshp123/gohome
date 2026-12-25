@@ -86,13 +86,13 @@ gohome-cli --json unifi status
 
 ### `gohome-act` (optional, policy-gated writes)
 
-`gohome-act` executes state-mutating RPCs (`tado`, `daikin`, and `roborock`). Before dialing any device, it evaluates a Nix-declared deny-by-default `ActuationPolicy` protobuf text file (`/etc/gohome/actuation-policy.pbtxt`, example in [docs/actuation-policy.example.pbtxt](docs/actuation-policy.example.pbtxt)):
+`gohome-act` executes state-mutating RPCs (`tado`, `daikin`, and `roborock`). Before dialing any device, it evaluates a deny-by-default `ActuationPolicy` protobuf text file, `/etc/gohome/actuation-policy.pbtxt`. The NixOS module does not create that file: supply it yourself, for example with `environment.etc`, starting from [docs/actuation-policy.example.pbtxt](docs/actuation-policy.example.pbtxt). Without it `gohome-act` refuses every command.
 
 - Target allowlists (anything unlisted is denied)
 - Numeric bounds (such as minimum and maximum temperatures)
 - Rolling per-rule rate limits
 - Action tiers (`ACTION_TIER_BOUNDED_REVERSIBLE` and `ACTION_TIER_HIGH_IMPACT_APPROVAL_REQUIRED`), with `--away` escalation and optional approval leases via `agent-keyring`
-- `--dry-run` evaluation and an append-only JSONL audit log of every allowed and denied attempt
+- `--dry-run` evaluation and an append-only JSONL audit log of every allowed and denied attempt. A write that cannot be logged is refused
 
 ```bash
 # Check policy without contacting a device

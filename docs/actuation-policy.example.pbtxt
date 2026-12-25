@@ -1,4 +1,6 @@
-# Example Nix-declared actuation policy for gohome-act.
+# Example actuation policy for gohome-act. Install yours at /etc/gohome/actuation-policy.pbtxt;
+# the NixOS module does not create one, and without one gohome-act refuses every command.
+# A rate limit counts all writes that match its rule, whichever target they name.
 # Any plugin, action, or target not listed here is denied by default.
 
 audit_log_path: "/var/lib/gohome/actuation-audit.jsonl"
@@ -60,7 +62,7 @@ rules {
   tier: ACTION_TIER_BOUNDED_REVERSIBLE
   require_approval_when_away: false
   rate_limit {
-    max_calls: 3
+    max_calls: 8
     window_seconds: 1800
   }
 }

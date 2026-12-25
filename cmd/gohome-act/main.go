@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/user"
 	"sort"
@@ -75,8 +76,15 @@ func run(args []string) int {
 		return render.ExitUsageError
 	}
 
-	policyPath := resolvePolicyPath(opts.policyPath)
-	policy, err := actuation.LoadPolicy(policyPath)
+	// Go's flag package stops at the command, so a later --dry-run would be ignored and the write would happen.
+	for _, arg := range rest {
+		if _, notNumber := strconv.ParseFloat(arg, 64); strings.HasPrefix(arg, "-") && notNumber != nil && arg != "--all" {
+			out.WriteError("gohome-act", fmt.Errorf("%s must come before the command", arg), render.ExitUsageError)
+			return render.ExitUsageError
+		}
+	}
+
+	policy, err := actuation.LoadPolicy(resolvePolicyPath(opts.policyPath))
 	if err != nil {
 		out.WriteError("load policy", err, render.ExitPolicyDenied)
 		return render.ExitPolicyDenied
@@ -120,7 +128,7 @@ func parseGlobalFlags(args []string) (globalOptions, []string, bool, error) {
 }
 
 func handlePolicy(out render.Renderer, policy *actuationv1.ActuationPolicy, opts globalOptions, args []string) int {
-	if len(args) < 4 || args[0] != "check" {
+	if len(args) < 4 || len(args) > 5 || args[0] != "check" {
 		out.WriteHelp("gohome-act policy check <plugin> <action> <target> [numeric_value]", nil)
 		return render.ExitUsageError
 	}
@@ -130,8 +138,8 @@ func handlePolicy(out render.Renderer, policy *actuationv1.ActuationPolicy, opts
 		Target:    args[3],
 		HouseAway: opts.away,
 	}
-	if len(args) >= 5 {
-		v, err := strconv.ParseFloat(args[4], 64)
+	if len(args) == 5 {
+		v, err := parseFiniteNumber(args[4])
 		if err != nil {
 			out.WriteError("policy check", fmt.Errorf("invalid numeric value %q", args[4]), render.ExitUsageError)
 			return render.ExitUsageError
@@ -161,12 +169,12 @@ func handlePolicy(out render.Renderer, policy *actuationv1.ActuationPolicy, opts
 }
 
 func handleTado(out render.Renderer, policy *actuationv1.ActuationPolicy, opts globalOptions, args []string) int {
-	if len(args) < 3 || args[0] != "set" {
+	if len(args) != 3 || args[0] != "set" {
 		out.WriteHelp("gohome-act tado set <zone> <temperature_celsius>", nil)
 		return render.ExitUsageError
 	}
 	zoneName := args[1]
-	temp, err := strconv.ParseFloat(args[2], 64)
+	temp, err := parseFiniteNumber(args[2])
 	if err != nil {
 		out.WriteError("tado set", fmt.Errorf("invalid temperature %q", args[2]), render.ExitUsageError)
 		return render.ExitUsageError
@@ -208,7 +216,7 @@ func handleDaikin(out render.Renderer, policy *actuationv1.ActuationPolicy, opts
 	}
 	switch args[0] {
 	case "power":
-		if len(args) < 3 {
+		if len(args) != 3 {
 			out.WriteHelp("gohome-act daikin power <unit> <on|off>", nil)
 			return render.ExitUsageError
 		}
@@ -239,13 +247,13 @@ func handleDaikin(out render.Renderer, policy *actuationv1.ActuationPolicy, opts
 			return err
 		})
 	case "temp":
-		if len(args) < 4 {
+		if len(args) != 4 {
 			out.WriteHelp("gohome-act daikin temp <unit> <heating|cooling|auto> <temperature_celsius>", nil)
 			return render.ExitUsageError
 		}
 		unitName := args[1]
 		opMode := strings.ToLower(strings.TrimSpace(args[2]))
-		temp, err := strconv.ParseFloat(args[3], 64)
+		temp, err := parseFiniteNumber(args[3])
 		if err != nil {
 			out.WriteError("daikin temp", fmt.Errorf("invalid temperature %q", args[3]), render.ExitUsageError)
 			return render.ExitUsageError
@@ -283,13 +291,13 @@ func handleDaikin(out render.Renderer, policy *actuationv1.ActuationPolicy, opts
 }
 
 func handleRoborock(out render.Renderer, policy *actuationv1.ActuationPolicy, opts globalOptions, args []string) int {
-	if len(args) == 0 {
+	if len(args) == 0 || (args[0] != "clean" && len(args) != 1) {
 		out.WriteHelp("gohome-act roborock <clean|dock|locate> ...", nil)
 		return render.ExitUsageError
 	}
 	switch args[0] {
 	case "clean":
-		if len(args) < 2 {
+		if len(args) != 2 {
 			out.WriteHelp("gohome-act roborock clean <room|--all>", nil)
 			return render.ExitUsageError
 		}
@@ -351,6 +359,15 @@ func handleRoborock(out render.Renderer, policy *actuationv1.ActuationPolicy, op
 	}
 }
 
+// parseFiniteNumber refuses NaN, which no policy bound would catch: every comparison with it is false.
+func parseFiniteNumber(text string) (float64, error) {
+	value, err := strconv.ParseFloat(text, 64)
+	if err == nil && (math.IsNaN(value) || math.IsInf(value, 0)) {
+		err = fmt.Errorf("%q is not a number a device can be set to", text)
+	}
+	return value, err
+}
+
 func executeGatedAction(
 	out render.Renderer,
 	policy *actuationv1.ActuationPolicy,
@@ -374,41 +391,45 @@ func executeGatedAction(
 		Parameters:   req.Parameters,
 		HouseAway:    req.HouseAway,
 		DryRun:       opts.dryRun,
+		Reason:       strings.TrimSpace(opts.reason),
 		Tier:         formatTier(decision.EffectiveTier),
+	}
+	// audit reports a lost entry but does not change the result: the device may already have acted.
+	audit := func(outcome string) {
+		entry.Outcome = outcome
+		if err := actuation.AppendAuditEntry(auditPath, entry); err != nil {
+			out.WriteError("audit log", err, render.ExitRuntimeError)
+		}
 	}
 
 	if !decision.Allowed {
 		entry.Decision = "denied"
 		entry.DenyReason = decision.DenyReason
-		entry.Outcome = "policy_denied"
-		_ = actuation.AppendAuditEntry(auditPath, entry)
+		audit("policy_denied")
 		out.WriteError("policy", fmt.Errorf("%s", decision.DenyReason), render.ExitPolicyDenied)
 		return render.ExitPolicyDenied
 	}
 
-	ruleKey := strings.ToLower(fmt.Sprintf("%s.%s.%s", req.PluginID, req.Action, req.Target))
 	if err := actuation.CheckAndRecordRateLimit(
 		policy.GetRateLimitStatePath(),
-		ruleKey,
-		decision.MatchedRule.GetRateLimit(),
+		decision.MatchedRule,
 		time.Now().UTC(),
 		opts.dryRun,
 	); err != nil {
 		entry.Decision = "denied"
 		entry.DenyReason = err.Error()
-		entry.Outcome = "rate_limited"
-		_ = actuation.AppendAuditEntry(auditPath, entry)
+		audit("rate_limited")
 		out.WriteError("rate limit", err, render.ExitPolicyDenied)
 		return render.ExitPolicyDenied
 	}
 
 	entry.Decision = "allowed"
 	if opts.dryRun {
-		entry.Outcome = "dry_run_ok"
+		outcome := "dry_run_ok"
 		if decision.RequireApproval {
-			entry.Outcome = "dry_run_requires_agent_keyring_approval"
+			outcome = "dry_run_requires_agent_keyring_approval"
 		}
-		_ = actuation.AppendAuditEntry(auditPath, entry)
+		audit(outcome)
 		emitSummary(out, actionSummary{
 			Plugin:          req.PluginID,
 			Action:          req.Action,
@@ -425,24 +446,24 @@ func executeGatedAction(
 		return render.ExitOK
 	}
 
+	entry.Outcome = "started"
+	if err := actuation.AppendAuditEntry(auditPath, entry); err != nil {
+		out.WriteError("audit log", fmt.Errorf("nothing was sent to the device: %w", err), render.ExitRuntimeError)
+		return render.ExitRuntimeError
+	}
+
 	if decision.RequireApproval {
-		binPath := "agent-keyring"
-		if policy.GetAgentKeyring() != nil && policy.GetAgentKeyring().GetBinaryPath() != "" {
-			binPath = policy.GetAgentKeyring().GetBinaryPath()
-		}
-		approver := actuation.AgentKeyringApprover{BinaryPath: binPath}
-		reason := strings.TrimSpace(opts.reason)
+		reason := entry.Reason
 		if reason == "" {
 			reason = fmt.Sprintf("gohome-act %s %s %s", req.PluginID, req.Action, req.Target)
 		}
 		taskID := fmt.Sprintf("gohome-act-%s-%s-%d", req.PluginID, req.Action, time.Now().Unix())
 		approvalCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		leaseID, release, err := approver.RequestApproval(approvalCtx, decision.ApprovalLoginID, taskID, reason)
+		leaseID, release, err := actuation.RequestKeyringApproval(approvalCtx, policy.GetAgentKeyring().GetBinaryPath(), decision.ApprovalLoginID, taskID, reason)
 		cancel()
 		if err != nil {
-			entry.Outcome = "approval_denied"
 			entry.Error = err.Error()
-			_ = actuation.AppendAuditEntry(auditPath, entry)
+			audit("approval_denied")
 			out.WriteError("approval", err, render.ExitApprovalDenied)
 			return render.ExitApprovalDenied
 		}
@@ -455,24 +476,21 @@ func executeGatedAction(
 
 	conn, err := dialPluginNode(ctx, resolveAddrs(opts.addrsRaw), req.PluginID)
 	if err != nil {
-		entry.Outcome = "dial_failed"
 		entry.Error = err.Error()
-		_ = actuation.AppendAuditEntry(auditPath, entry)
+		audit("dial_failed")
 		out.WriteError("dial", err, render.ExitRuntimeError)
 		return render.ExitRuntimeError
 	}
 	defer func() { _ = conn.Close() }()
 
 	if err := execFn(ctx, conn); err != nil {
-		entry.Outcome = "rpc_failed"
 		entry.Error = err.Error()
-		_ = actuation.AppendAuditEntry(auditPath, entry)
+		audit("rpc_failed")
 		out.WriteError(req.PluginID+" "+req.Action, err, render.ExitRuntimeError)
 		return render.ExitRuntimeError
 	}
 
-	entry.Outcome = "executed"
-	_ = actuation.AppendAuditEntry(auditPath, entry)
+	audit("executed")
 	emitSummary(out, actionSummary{
 		Plugin:          req.PluginID,
 		Action:          req.Action,
@@ -607,9 +625,9 @@ func resolveDaikinUnit(ctx context.Context, client daikinv1.DaikinServiceClient,
 }
 
 func resolveNamedID(kind, input string, options map[string]string) (string, error) {
-	needle := normalizeName(input)
+	needle := actuation.NormalizeTarget(input)
 	for label, id := range options {
-		if normalizeName(label) == needle {
+		if actuation.NormalizeTarget(label) == needle {
 			return id, nil
 		}
 	}
@@ -619,13 +637,6 @@ func resolveNamedID(kind, input string, options map[string]string) (string, erro
 	}
 	sort.Strings(available)
 	return "", fmt.Errorf("%s %q not found (available: %s)", kind, input, strings.Join(available, ", "))
-}
-
-func normalizeName(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.ReplaceAll(s, " ", "_")
-	s = strings.ReplaceAll(s, "-", "_")
-	return s
 }
 
 func formatTier(t actuationv1.ActionTier) string {
