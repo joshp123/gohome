@@ -271,6 +271,18 @@ func (c *Client) readRPC(ctx context.Context, device HomeDataDevice, method stri
 	return result, nil
 }
 
+// RawRead returns the vacuum's own answer to a read method. Commands go through gohome-act.
+func (c *Client) RawRead(ctx context.Context, deviceID, method string) (any, error) {
+	if !strings.HasPrefix(method, "get_") && !strings.HasPrefix(method, "app_get_") {
+		return nil, fmt.Errorf("%q is not a read method", method)
+	}
+	device, err := c.deviceByID(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return c.readRPC(ctx, device, method, nil)
+}
+
 func (c *Client) localFailedRecently(deviceID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
