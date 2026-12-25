@@ -1,17 +1,14 @@
 package tado
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
-	"github.com/joshp123/gohome/internal/oauth"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-func TestCollectorExportsExistingResponsesWithoutExtraCalls(t *testing.T) {
+func TestCollectorOmitsAbsentReadings(t *testing.T) {
 	phase := "complete"
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +38,10 @@ func TestCollectorExportsExistingResponsesWithoutExtraCalls(t *testing.T) {
 				return
 			}
 
+			if phase == "detected" {
+				w.Write([]byte(`{"zoneStates":{"2":{"openWindow":null,"openWindowDetected":true}}}`))
+				return
+			}
 			if phase == "missing" {
 				w.Write([]byte(`{"zoneStates":{"2":{"setting":{"power":"ON"}}}}`))
 				return
@@ -53,26 +54,16 @@ func TestCollectorExportsExistingResponsesWithoutExtraCalls(t *testing.T) {
 			}
 			w.Write([]byte(`{"weatherState":{"value":"CLOUDY","timestamp":"2026-11-08T12:00:00Z"}}`))
 		default:
-			t.Errorf("unexpected new endpoint %s", r.URL.Path)
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
 			w.WriteHeader(404)
 		}
 	}))
 	defer server.Close()
-	path := filepath.Join(t.TempDir(), "state.json")
-	if err := oauth.WriteState(path, oauth.State{SchemaVersion: oauth.SchemaVersion, ClientID: "test", ClientSecret: "test", RefreshToken: "test", Scope: "offline_access"}); err != nil {
-		t.Fatal(err)
-	}
 	homeID := 1
-	client, err := NewClientWithStore(Config{BaseURL: server.URL, BootstrapFile: path, HomeID: &homeID}, oauth.Declaration{Provider: "tado", TokenURL: server.URL + "/token", Scope: "offline_access", StatePath: path}, &memoryBlobStore{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	client.oauth.Start(ctx)
+	client := newTestClient(t, server.URL, &homeID)
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(NewMetricsCollector(client))
-	for _, stage := range []string{"complete", "active", "missing", "failed", "complete"} {
+	for _, stage := range []string{"complete", "active", "detected", "missing", "failed", "complete"} {
 		phase = stage
 		calls = 0
 		families, err := registry.Gather()
@@ -95,6 +86,10 @@ func TestCollectorExportsExistingResponsesWithoutExtraCalls(t *testing.T) {
 				if value, ok := values["gohome_tado_"+name]; !ok || value != want {
 					t.Errorf("active %s got=%v exists=%v", name, value, ok)
 				}
+			}
+		} else if stage == "detected" {
+			if value, ok := values["gohome_tado_zone_open_window_detected"]; !ok || value != 1 {
+				t.Errorf("a detected window that Tado has not acted on yet: got %v exists=%v", value, ok)
 			}
 		} else {
 			for name := range values {

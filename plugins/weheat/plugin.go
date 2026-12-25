@@ -42,14 +42,7 @@ func NewPlugin(cfg *weheatv1.WeheatConfig, oauthCfg *configv1.OAuthConfig) (Plug
 		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true
 	}
 
-	decl := Plugin{}.OAuthDeclaration()
-	bootstrap := oauth.Bootstrap{
-		SchemaVersion: 1,
-		ClientID:      decl.ClientID,
-		ClientSecret:  decl.ClientSecret,
-		Scope:         decl.Scope,
-	}
-	client, err := NewClient(runtimeCfg, bootstrap, decl, oauthCfg)
+	client, err := NewClient(runtimeCfg, Plugin{}.OAuthDeclaration(), oauthCfg)
 	if err != nil {
 		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true
 	}

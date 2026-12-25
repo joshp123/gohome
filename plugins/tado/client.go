@@ -9,58 +9,52 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/joshp123/gohome/internal/oauth"
 	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
+	tadov1 "github.com/joshp123/gohome/proto/gen/plugins/tado/v1"
 )
+
+const apiBaseURL = "https://my.tado.com/api/v2"
 
 // Client talks to the Tado REST API.
 type Client struct {
-	baseURL string
-	oauth   *oauth.Manager
-
+	baseURL    string
 	httpClient *http.Client
-	homeID     *int
+
+	homeMu sync.Mutex
+	homeID *int
 }
 
-func NewClient(cfg Config, decl oauth.Declaration, oauthCfg *configv1.OAuthConfig) (*Client, error) {
-	blobStore, err := oauth.NewS3Store(oauthCfg)
+func NewClient(cfg *tadov1.TadoConfig, decl oauth.Declaration, oauthCfg *configv1.OAuthConfig) (*Client, error) {
+	var homeID *int
+	if cfg.HomeId != nil {
+		id := int(cfg.GetHomeId())
+		if id <= 0 {
+			return nil, fmt.Errorf("tado.home_id must be positive")
+		}
+		homeID = &id
+	}
+	manager, err := oauth.StartManager(decl, cfg.GetBootstrapFile(), oauthCfg)
 	if err != nil {
 		return nil, err
 	}
-	client, err := NewClientWithStore(cfg, decl, blobStore)
-	if err != nil {
-		return nil, err
-	}
-	client.oauth.Start(context.Background())
-	return client, nil
+	return newClient(apiBaseURL, manager, homeID), nil
 }
 
-func NewClientWithStore(cfg Config, decl oauth.Declaration, blobStore oauth.BlobStore) (*Client, error) {
-	if blobStore == nil {
-		return nil, fmt.Errorf("blob store is required")
-	}
-
-	manager, err := oauth.NewManager(decl, cfg.BootstrapFile, blobStore)
-	if err != nil {
-		return nil, err
-	}
-
-	baseURL := strings.TrimSpace(cfg.BaseURL)
-	if baseURL == "" {
-		baseURL = defaultBaseURL
-	}
-
+func newClient(baseURL string, manager *oauth.Manager, homeID *int) *Client {
 	return &Client{
 		baseURL:    baseURL,
-		oauth:      manager,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
-		homeID:     cfg.HomeID,
-	}, nil
+		httpClient: manager.HTTPClient(&http.Client{Timeout: 15 * time.Second}),
+		homeID:     homeID,
+	}
 }
 
 func (c *Client) HomeID(ctx context.Context) (int, error) {
+	c.homeMu.Lock()
+	defer c.homeMu.Unlock()
 	if c.homeID != nil {
 		return *c.homeID, nil
 	}
@@ -329,44 +323,21 @@ func (c *Client) putJSON(ctx context.Context, path string, payload any) error {
 }
 
 func (c *Client) doRequest(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
-	accessToken, err := c.oauth.AccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.StatusCode != http.StatusUnauthorized {
-		return resp, nil
-	}
-
-	resp.Body.Close()
-	c.oauth.TriggerRefresh()
-	return nil, fmt.Errorf("tado api unauthorized; refresh triggered")
+	return c.httpClient.Do(req)
 }
 
 func parseTimestamp(value string) *time.Time {
-	if value == "" {
+	timestamp, err := time.Parse(time.RFC3339, value)
+	if err != nil {
 		return nil
 	}
-	if ts, err := time.Parse(time.RFC3339Nano, value); err == nil {
-		return &ts
-	}
-	if ts, err := time.Parse(time.RFC3339, value); err == nil {
-		return &ts
-	}
-	return nil
+	return &timestamp
 }

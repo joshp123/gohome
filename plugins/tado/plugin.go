@@ -27,13 +27,8 @@ func NewPlugin(cfg *tadov1.TadoConfig, oauthCfg *configv1.OAuthConfig) (Plugin, 
 		return Plugin{}, false
 	}
 
-	runtimeCfg, err := ConfigFromProto(cfg)
-	if err != nil {
-		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true
-	}
-
 	decl := Plugin{}.OAuthDeclaration()
-	client, err := NewClient(runtimeCfg, decl, oauthCfg)
+	client, err := NewClient(cfg, decl, oauthCfg)
 	if err != nil {
 		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true
 	}

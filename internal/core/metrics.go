@@ -39,3 +39,24 @@ func CollectPresent(collector prometheus.Collector, ch chan<- prometheus.Metric)
 	}
 	collector.Collect(ch)
 }
+
+// BoolMetricValue is how a yes or no is stored: 1 or 0.
+func BoolMetricValue(value bool) float64 {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+// EmitMetricIfPresent sends a reading the source gave. A missing one stays absent; it is not zero.
+func EmitMetricIfPresent[T int | int32 | int64 | uint32 | uint64 | float64](ch chan<- prometheus.Metric, desc *prometheus.Desc, kind prometheus.ValueType, value *T, labels ...string) {
+	if value != nil {
+		ch <- prometheus.MustNewConstMetric(desc, kind, float64(*value), labels...)
+	}
+}
+
+func EmitBoolMetricIfPresent(ch chan<- prometheus.Metric, desc *prometheus.Desc, value *bool, labels ...string) {
+	if value != nil {
+		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, BoolMetricValue(*value), labels...)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 	"golang.org/x/oauth2"
 )
 
@@ -38,16 +39,37 @@ type Manager struct {
 	config          *oauth2.Config
 }
 
-func NewManager(decl Declaration, bootstrapPath string, blobStore BlobStore) (*Manager, error) {
-	bootstrap, err := LoadBootstrap(bootstrapPath)
+// StartManager opens the provider's saved sign-in, from the state file, object storage or the bootstrap
+// file in that order, and keeps its token fresh for as long as gohome runs.
+func StartManager(decl Declaration, bootstrapFile string, cfg *configv1.OAuthConfig) (*Manager, error) {
+	bootstrap, err := BootstrapFor(decl, bootstrapFile)
 	if err != nil {
-		return nil, fmt.Errorf("bootstrap: %w", err)
+		return nil, err
 	}
-	return NewManagerFromBootstrap(decl, bootstrap, blobStore)
+	blobStore, err := NewS3Store(cfg)
+	if err != nil {
+		return nil, err
+	}
+	manager, err := NewManager(decl, bootstrap, blobStore)
+	if err != nil {
+		return nil, err
+	}
+	manager.Start(context.Background())
+	return manager, nil
 }
 
-// NewManagerFromBootstrap creates an OAuth manager from an inline Bootstrap (no file needed).
-func NewManagerFromBootstrap(decl Declaration, bootstrap Bootstrap, blobStore BlobStore) (*Manager, error) {
+// BootstrapFor reads the provider's client credentials: the published ones where it has them, else the file.
+func BootstrapFor(decl Declaration, bootstrapFile string) (Bootstrap, error) {
+	if bootstrapFile == "" && decl.ClientID != "" {
+		return Bootstrap{ClientID: decl.ClientID, ClientSecret: decl.ClientSecret}, nil
+	}
+	if bootstrapFile == "" {
+		return Bootstrap{}, fmt.Errorf("%s.bootstrap_file is required", decl.Provider)
+	}
+	return LoadBootstrap(bootstrapFile)
+}
+
+func NewManager(decl Declaration, bootstrap Bootstrap, blobStore BlobStore) (*Manager, error) {
 	if err := bootstrap.Validate(); err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}
@@ -102,7 +124,7 @@ func (m *Manager) Start(ctx context.Context) {
 	}()
 }
 
-func (m *Manager) AccessToken(ctx context.Context) (string, error) {
+func (m *Manager) currentAccessToken() (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -114,9 +136,43 @@ func (m *Manager) AccessToken(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("oauth token unavailable")
 }
 
-// TriggerRefresh refreshes in the background, apart from the request that was refused: that request is
+// HTTPClient returns a copy of base that signs each request with the current token. When the provider
+// refuses one, the caller gets the 401 and a refresh starts.
+func (m *Manager) HTTPClient(base *http.Client) *http.Client {
+	client := *base
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client.Transport = bearerTransport{manager: m, base: transport}
+	return &client
+}
+
+type bearerTransport struct {
+	manager *Manager
+	base    http.RoundTripper
+}
+
+func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	token, err := t.manager.currentAccessToken()
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	signed := req.Clone(req.Context())
+	signed.Header.Set("Authorization", "Bearer "+token)
+	resp, err := t.base.RoundTrip(signed)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		t.manager.triggerRefresh()
+	}
+	return resp, err
+}
+
+// triggerRefresh refreshes in the background, apart from the request that was refused: that request is
 // about to end, and a refresh cut off with it could lose a rotated token.
-func (m *Manager) TriggerRefresh() {
+func (m *Manager) triggerRefresh() {
 	m.mu.Lock()
 	if m.refreshInFlight {
 		m.mu.Unlock()

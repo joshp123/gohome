@@ -277,23 +277,16 @@ func lookupDeclaration(provider string) (oauth.Declaration, error) {
 }
 
 func resolveBootstrap(cfg *configv1.Config, decl oauth.Declaration, override string) (oauth.Bootstrap, error) {
-	if override != "" {
-		return oauth.LoadBootstrap(override)
-	}
-	if decl.ClientID != "" {
-		return oauth.Bootstrap{ClientID: decl.ClientID, ClientSecret: decl.ClientSecret}, nil
-	}
-	path := ""
-	switch decl.Provider {
-	case "tado":
-		path = cfg.GetTado().GetBootstrapFile()
-	case "daikin":
-		path = cfg.GetDaikin().GetBootstrapFile()
-	}
+	path := override
 	if path == "" {
-		return oauth.Bootstrap{}, fmt.Errorf("%s is not configured here; pass --bootstrap-file", decl.Provider)
+		switch decl.Provider {
+		case "tado":
+			path = cfg.GetTado().GetBootstrapFile()
+		case "daikin":
+			path = cfg.GetDaikin().GetBootstrapFile()
+		}
 	}
-	return oauth.LoadBootstrap(path)
+	return oauth.BootstrapFor(decl, path)
 }
 
 func waitForAuthCode(timeout time.Duration, redirectURL, state string, jsonOut bool) (string, error) {

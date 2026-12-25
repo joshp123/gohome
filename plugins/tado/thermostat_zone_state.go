@@ -1,7 +1,9 @@
 package tado
 
-import "time"
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Zone represents a Tado zone.
 type Zone struct {
@@ -69,9 +71,10 @@ type ZoneObservations struct {
 		State string `json:"state"`
 	} `json:"link"`
 	// null means no detection/override; an omitted field is unknown.
-	OpenWindow  json.RawMessage `json:"openWindow"`
-	OverlayType json.RawMessage `json:"overlayType"`
-	Overlay     *struct {
+	OpenWindow         json.RawMessage `json:"openWindow"`
+	OpenWindowDetected *bool           `json:"openWindowDetected"`
+	OverlayType        json.RawMessage `json:"overlayType"`
+	Overlay            *struct {
 		Termination struct {
 			Type                   string   `json:"type"`
 			RemainingTimeInSeconds *float64 `json:"remainingTimeInSeconds"`

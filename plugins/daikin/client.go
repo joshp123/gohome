@@ -46,16 +46,10 @@ type Client struct {
 }
 
 func NewClient(cfg Config, decl oauth.Declaration, rateDecl rate.Declaration, oauthCfg *configv1.OAuthConfig) (*Client, error) {
-	blobStore, err := oauth.NewS3Store(oauthCfg)
+	manager, err := oauth.StartManager(decl, cfg.BootstrapFile, oauthCfg)
 	if err != nil {
 		return nil, err
 	}
-
-	manager, err := oauth.NewManager(decl, cfg.BootstrapFile, blobStore)
-	if err != nil {
-		return nil, err
-	}
-	manager.Start(context.Background())
 
 	baseURL := strings.TrimSpace(cfg.BaseURL)
 	if baseURL == "" {

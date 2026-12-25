@@ -35,6 +35,18 @@ func (m *memoryBlobStore) Save(_ context.Context, provider string, data []byte) 
 	return nil
 }
 
+// newTestClient signs in at the test server, which answers /token.
+func newTestClient(t *testing.T, serverURL string, homeID *int) *Client {
+	t.Helper()
+	decl := oauth.Declaration{Provider: "tado", TokenURL: serverURL + "/token", Scope: "offline_access", StatePath: filepath.Join(t.TempDir(), "state.json")}
+	manager, err := oauth.NewManager(decl, oauth.Bootstrap{ClientID: "client-id", ClientSecret: "client-secret", RefreshToken: "refresh-token"}, &memoryBlobStore{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Start(t.Context())
+	return newClient(serverURL, manager, homeID)
+}
+
 func TestClientFlow(t *testing.T) {
 	var tokenRequests int
 	var overlayBody string
@@ -82,42 +94,8 @@ func TestClientFlow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tempDir := t.TempDir()
-	bootstrapPath := filepath.Join(tempDir, "bootstrap.json")
-	statePath := filepath.Join(tempDir, "state.json")
-
-	bootstrap := oauth.State{
-		SchemaVersion: oauth.SchemaVersion,
-		ClientID:      "client-id",
-		ClientSecret:  "client-secret",
-		RefreshToken:  "refresh-token",
-		Scope:         "offline_access",
-	}
-	if err := oauth.WriteState(bootstrapPath, bootstrap); err != nil {
-		t.Fatalf("write bootstrap: %v", err)
-	}
-
-	decl := oauth.Declaration{
-		Provider:  "tado",
-		TokenURL:  server.URL + "/token",
-		Scope:     "offline_access",
-		StatePath: statePath,
-	}
-
-	cfg := Config{
-		BaseURL:       server.URL,
-		BootstrapFile: bootstrapPath,
-	}
-
-	client, err := NewClientWithStore(cfg, decl, &memoryBlobStore{})
-	if err != nil {
-		t.Fatalf("new client: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	client.oauth.Start(ctx)
+	client := newTestClient(t, server.URL, nil)
+	ctx := t.Context()
 
 	homeID, err := client.HomeID(ctx)
 	if err != nil {
