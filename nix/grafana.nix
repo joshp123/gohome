@@ -51,7 +51,8 @@ in
 
     services.grafana = {
       enable = true;
-      declarativePlugins = [ pkgs.grafana-image-renderer ];
+      # Empty, not unset: unset lets Grafana install and update plugins by itself.
+      declarativePlugins = [ ];
       settings = {
         rendering = {
           server_url = "http://127.0.0.1:8081/render";
@@ -102,8 +103,9 @@ in
 
     systemd.services.grafana.serviceConfig.EnvironmentFile = mkIf cfg.tailscale.enable [ grafanaEnvPath ];
 
-    systemd.tmpfiles.rules = mkAfter [
-      "r /var/lib/grafana/data/grafana.db - - - -"
-    ];
+    # Grafana starts each boot with an empty database; everything it shows is provisioned
+    # from Nix. The ! limits this to boot: without it, a deploy can delete the file while
+    # Grafana has it open.
+    systemd.tmpfiles.rules = [ "r! /var/lib/grafana/data/grafana.db - - - -" ];
   };
 }
