@@ -170,8 +170,6 @@ points are not assumed to be instantaneous sensor observations. Heating demand,
 mode and weather intervals retain categorical labels and the source interval's
 duration in seconds at its start timestamp. Sunny is boolean, not solar intensity.
 No null values or missing timestamps become zero. Sub-1% humidity stays sub-1%.
-The Go backfill converter follows the same principles for its supported fields;
-use the RPC recovery script for quota checks and safe resumption.
 
 Post-deploy checks:
 1. Read ZONES, ZONE_STATES and WEATHER through GetSourceData. Record quota headers;

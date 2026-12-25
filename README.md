@@ -19,7 +19,7 @@ Every plugin implements the compile-time `core.Plugin` contract (`internal/core/
 
 When `services.gohome.monitoring.enable` is `true` (the default), the NixOS module runs VictoriaMetrics (`127.0.0.1:8428`, mounted at `/vm`, 100-year retention). VictoriaMetrics scrapes `/metrics/core` and each `/metrics/<plugin_id>` independently (at 15s, 30s, or 60s intervals depending on the source) so one slow or failing integration cannot drop another source's readings.
 
-`gohome backfill` imports historical readings directly into VictoriaMetrics for supported providers (`tado` and `growatt`).
+`gohome backfill` imports historical readings directly into VictoriaMetrics for `growatt` and `unifi`.
 
 ### Declarative dashboards (Grafana)
 

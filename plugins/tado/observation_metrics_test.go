@@ -2,11 +2,9 @@ package tado
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/joshp123/gohome/internal/oauth"
@@ -111,37 +109,6 @@ func TestCollectorExportsExistingResponsesWithoutExtraCalls(t *testing.T) {
 		}
 		if calls != wantCalls {
 			t.Errorf("calls=%d want=%d", calls, wantCalls)
-		}
-	}
-}
-
-func TestDayReportsKeepCategoriesAndNullsHonest(t *testing.T) {
-	var report dayReport
-	err := json.Unmarshal([]byte(`{"measuredData":{"insideTemperature":{"dataPoints":[{"timestamp":"2026-11-07T00:00:00Z","value":null},{"timestamp":"","value":20}]},"humidity":{"dataPoints":[{"timestamp":"2026-11-07T00:00:00Z","value":{"percentage":0.5}}]}},"callForHeat":{"dataIntervals":[{"from":"2026-11-07T00:00:00Z","to":"2026-11-07T01:00:00Z","value":"LOW"}]},"weather":{"sunny":{"dataIntervals":[{"from":"2026-11-07T00:00:00Z","value":true}]}}}`), &report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	samples := dayReportSamples(report, Zone{ID: 2, Name: "Room"})
-	if len(samples) != 3 {
-		t.Fatalf("got %d samples: %+v", len(samples), samples)
-	}
-	for _, s := range samples {
-		if !strings.HasPrefix(s.Name, "gohome_tado_history_") {
-			t.Fatal("history in live series")
-		}
-		switch s.Name {
-		case "gohome_tado_history_humidity_percent":
-			if s.Value != 0.5 {
-				t.Fatal("humidity guessed from magnitude")
-			}
-		case "gohome_tado_history_call_for_heat_interval_seconds":
-			if s.Value != 3600 || s.Labels["level"] != "LOW" {
-				t.Fatal("category converted to power")
-			}
-		case "gohome_tado_history_sunny":
-			if s.Value != 1 {
-				t.Fatal("sunny converted to solar intensity")
-			}
 		}
 	}
 }
