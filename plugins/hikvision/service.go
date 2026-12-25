@@ -24,17 +24,7 @@ func RegisterHikvisionService(server *grpc.Server, client *Client, stream *alert
 	hikvisionv1.RegisterHikvisionServiceServer(server, &service{client: client, stream: stream, alarms: alarms, frames: frames})
 }
 
-func (s *service) configured() error {
-	if s.client == nil {
-		return status.Error(codes.FailedPrecondition, "hikvision client not configured")
-	}
-	return nil
-}
-
 func (s *service) GetCamera(ctx context.Context, _ *hikvisionv1.GetCameraRequest) (*hikvisionv1.GetCameraResponse, error) {
-	if err := s.configured(); err != nil {
-		return nil, err
-	}
 	device, err := s.client.DeviceInfo(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "read device info: %v", err)
@@ -106,9 +96,6 @@ func (s *service) readSmart(ctx context.Context,
 }
 
 func (s *service) GetSnapshot(ctx context.Context, _ *hikvisionv1.GetSnapshotRequest) (*hikvisionv1.GetSnapshotResponse, error) {
-	if err := s.configured(); err != nil {
-		return nil, err
-	}
 	jpeg, err := s.client.Snapshot(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "snapshot: %v", err)
@@ -117,9 +104,6 @@ func (s *service) GetSnapshot(ctx context.Context, _ *hikvisionv1.GetSnapshotReq
 }
 
 func (s *service) WatchEvents(_ *hikvisionv1.WatchEventsRequest, server grpc.ServerStreamingServer[hikvisionv1.CameraEvent]) error {
-	if err := s.configured(); err != nil {
-		return err
-	}
 	sub, unsubscribe, err := s.stream.Subscribe()
 	if err != nil {
 		return status.Error(codes.Unavailable, err.Error())

@@ -26,10 +26,6 @@ func RegisterRoborockService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) ListDevices(ctx context.Context, _ *roborockv1.ListDevicesRequest) (*roborockv1.ListDevicesResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "roborock client not configured")
-	}
-
 	devices, err := s.client.Devices(ctx)
 	if err != nil {
 		return nil, mapClientError("list devices", err)
@@ -334,9 +330,6 @@ func (s *service) ResetConsumable(ctx context.Context, req *roborockv1.ResetCons
 }
 
 func (s *service) requireDevice(ctx context.Context, deviceID string) (string, error) {
-	if s.client == nil {
-		return "", status.Error(codes.FailedPrecondition, "roborock client not configured")
-	}
 	if deviceID != "" {
 		return deviceID, nil
 	}

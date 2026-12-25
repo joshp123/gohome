@@ -22,10 +22,6 @@ func RegisterGrowattService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) ListPlants(ctx context.Context, _ *v1.ListPlantsRequest) (*v1.ListPlantsResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "growatt client not configured")
-	}
-
 	plants, err := s.client.ListPlants(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list plants: %v", err)
@@ -43,10 +39,6 @@ func (s *service) ListPlants(ctx context.Context, _ *v1.ListPlantsRequest) (*v1.
 }
 
 func (s *service) GetPlantStatus(ctx context.Context, req *v1.GetPlantStatusRequest) (*v1.GetPlantStatusResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "growatt client not configured")
-	}
-
 	plant, err := s.client.ResolvePlant(ctx, req.GetPlantId())
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "resolve plant: %v", err)

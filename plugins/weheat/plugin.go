@@ -88,7 +88,9 @@ func (p Plugin) OAuthDeclaration() oauth.Declaration {
 }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
-	RegisterWeheatService(server, p.client)
+	if p.client != nil {
+		RegisterWeheatService(server, p.client)
+	}
 }
 
 func (p Plugin) Collectors() []prometheus.Collector {

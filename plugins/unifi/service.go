@@ -21,9 +21,6 @@ func RegisterUniFiService(server *grpc.Server, client *Client) {
 }
 
 func (s *grpcService) GetSiteSummary(ctx context.Context, _ *unifiv1.GetSiteSummaryRequest) (*unifiv1.GetSiteSummaryResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "unifi client not configured")
-	}
 	summary, err := s.client.FetchSiteSummary(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "fetch unifi site summary: %v", err)
@@ -150,9 +147,6 @@ func (s *grpcService) GetSiteSummary(ctx context.Context, _ *unifiv1.GetSiteSumm
 }
 
 func (s *grpcService) GetSpeedtestHistory(ctx context.Context, _ *unifiv1.GetSpeedtestHistoryRequest) (*unifiv1.GetSpeedtestHistoryResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "unifi client not configured")
-	}
 	samples, err := s.client.FetchSpeedtestHistory(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "fetch unifi speedtest history: %v", err)

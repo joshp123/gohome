@@ -21,9 +21,6 @@ func RegisterP1HomewizardService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) GetInfo(ctx context.Context, _ *p1v1.GetInfoRequest) (*p1v1.GetInfoResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "p1_homewizard client not configured")
-	}
 	info, err := s.client.Info(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get info: %v", err)
@@ -39,9 +36,6 @@ func (s *service) GetInfo(ctx context.Context, _ *p1v1.GetInfoRequest) (*p1v1.Ge
 }
 
 func (s *service) GetReading(ctx context.Context, _ *p1v1.GetReadingRequest) (*p1v1.GetReadingResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "p1_homewizard client not configured")
-	}
 	data, err := s.client.Data(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get reading: %v", err)
@@ -86,9 +80,6 @@ func (s *service) GetReading(ctx context.Context, _ *p1v1.GetReadingRequest) (*p
 }
 
 func (s *service) GetSnapshot(ctx context.Context, _ *p1v1.GetSnapshotRequest) (*p1v1.GetSnapshotResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "p1_homewizard client not configured")
-	}
 	payload, err := s.client.RawData(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get snapshot: %v", err)
@@ -97,9 +88,6 @@ func (s *service) GetSnapshot(ctx context.Context, _ *p1v1.GetSnapshotRequest) (
 }
 
 func (s *service) GetTelegram(ctx context.Context, _ *p1v1.GetTelegramRequest) (*p1v1.GetTelegramResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "p1_homewizard client not configured")
-	}
 	telegram, err := s.client.Telegram(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get telegram: %v", err)

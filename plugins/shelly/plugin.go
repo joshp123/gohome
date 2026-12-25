@@ -49,7 +49,9 @@ func (p Plugin) AgentsMD() string {
 }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
-	RegisterShellyService(server, p.client)
+	if p.client != nil {
+		RegisterShellyService(server, p.client)
+	}
 }
 
 func (p Plugin) Collectors() []prometheus.Collector {

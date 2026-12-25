@@ -59,9 +59,6 @@ func (s *service) GetPlayback(ctx context.Context, _ *sonosv1.GetPlaybackRequest
 }
 
 func (s *service) zones(ctx context.Context) ([]Zone, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "sonos client not configured")
-	}
 	zones, err := s.client.Zones(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "read topology: %v", err)

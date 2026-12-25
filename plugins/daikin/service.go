@@ -21,10 +21,6 @@ func RegisterDaikinService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) ListUnits(ctx context.Context, _ *daikinv1.ListUnitsRequest) (*daikinv1.ListUnitsResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "daikin client not configured")
-	}
-
 	devices, err := s.client.Devices(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list units: %v", err)
@@ -44,9 +40,6 @@ func (s *service) ListUnits(ctx context.Context, _ *daikinv1.ListUnitsRequest) (
 }
 
 func (s *service) GetUnitStatus(ctx context.Context, req *daikinv1.GetUnitStatusRequest) (*daikinv1.GetUnitStatusResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "daikin client not configured")
-	}
 	states, err := s.client.DeviceStates(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get unit status: %v", err)
@@ -135,9 +128,6 @@ func (s *service) GetUnitStatus(ctx context.Context, req *daikinv1.GetUnitStatus
 }
 
 func (s *service) GetUnitState(ctx context.Context, req *daikinv1.GetUnitStateRequest) (*daikinv1.GetUnitStateResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "daikin client not configured")
-	}
 	if req.GetUnitId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "unit_id is required")
 	}
@@ -151,9 +141,6 @@ func (s *service) GetUnitState(ctx context.Context, req *daikinv1.GetUnitStateRe
 }
 
 func (s *service) SetOnOff(ctx context.Context, req *daikinv1.SetOnOffRequest) (*daikinv1.SetOnOffResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "daikin client not configured")
-	}
 	if req.GetUnitId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "unit_id is required")
 	}
@@ -174,9 +161,6 @@ func (s *service) SetOnOff(ctx context.Context, req *daikinv1.SetOnOffRequest) (
 }
 
 func (s *service) SetOperationMode(ctx context.Context, req *daikinv1.SetOperationModeRequest) (*daikinv1.SetOperationModeResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "daikin client not configured")
-	}
 	if req.GetUnitId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "unit_id is required")
 	}
@@ -197,9 +181,6 @@ func (s *service) SetOperationMode(ctx context.Context, req *daikinv1.SetOperati
 }
 
 func (s *service) SetTemperature(ctx context.Context, req *daikinv1.SetTemperatureRequest) (*daikinv1.SetTemperatureResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "daikin client not configured")
-	}
 	if req.GetUnitId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "unit_id is required")
 	}

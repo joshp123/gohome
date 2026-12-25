@@ -21,9 +21,6 @@ func RegisterBrotherService(server *grpc.Server, client *Client) {
 }
 
 func (s *grpcService) GetPrinterStatus(ctx context.Context, _ *brotherv1.GetPrinterStatusRequest) (*brotherv1.GetPrinterStatusResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "brother client not configured")
-	}
 	reading, err := s.client.FetchPrinterStatus(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "fetch brother printer status: %v", err)

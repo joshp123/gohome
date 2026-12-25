@@ -5,8 +5,6 @@ import (
 
 	shellyv1 "github.com/joshp123/gohome/proto/gen/plugins/shelly/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -20,9 +18,6 @@ func RegisterShellyService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) ListCovers(ctx context.Context, _ *shellyv1.ListCoversRequest) (*shellyv1.ListCoversResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "shelly plugin not configured")
-	}
 	readings := s.client.ReadAll(ctx)
 	response := &shellyv1.ListCoversResponse{Covers: make([]*shellyv1.Cover, 0, len(readings))}
 	for _, reading := range readings {

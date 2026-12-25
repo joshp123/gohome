@@ -73,7 +73,9 @@ func (p Plugin) AgentsMD() string {
 }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
-	RegisterRoborockService(server, p.client)
+	if p.client != nil {
+		RegisterRoborockService(server, p.client)
+	}
 }
 
 func (p Plugin) Collectors() []prometheus.Collector {

@@ -20,9 +20,6 @@ func RegisterAirGradientService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) GetCurrent(ctx context.Context, _ *airgradientv1.GetCurrentRequest) (*airgradientv1.GetCurrentResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "airgradient client not configured")
-	}
 	current, err := s.client.Current(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get current: %v", err)
@@ -32,9 +29,6 @@ func (s *service) GetCurrent(ctx context.Context, _ *airgradientv1.GetCurrentReq
 }
 
 func (s *service) GetSnapshot(ctx context.Context, _ *airgradientv1.GetSnapshotRequest) (*airgradientv1.GetSnapshotResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "airgradient client not configured")
-	}
 	payload, err := s.client.RawCurrent(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get snapshot: %v", err)
@@ -43,9 +37,6 @@ func (s *service) GetSnapshot(ctx context.Context, _ *airgradientv1.GetSnapshotR
 }
 
 func (s *service) GetMetrics(ctx context.Context, _ *airgradientv1.GetMetricsRequest) (*airgradientv1.GetMetricsResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "airgradient client not configured")
-	}
 	payload, err := s.client.Metrics(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get metrics: %v", err)
@@ -54,9 +45,6 @@ func (s *service) GetMetrics(ctx context.Context, _ *airgradientv1.GetMetricsReq
 }
 
 func (s *service) GetConfig(ctx context.Context, _ *airgradientv1.GetConfigRequest) (*airgradientv1.GetConfigResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "airgradient client not configured")
-	}
 	payload, err := s.client.Config(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get config: %v", err)

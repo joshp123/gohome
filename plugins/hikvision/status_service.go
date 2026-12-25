@@ -10,9 +10,6 @@ import (
 )
 
 func (s *service) GetDeviceStatus(ctx context.Context, _ *hikvisionv1.GetDeviceStatusRequest) (*hikvisionv1.GetDeviceStatusResponse, error) {
-	if err := s.configured(); err != nil {
-		return nil, err
-	}
 	device, err := s.client.DeviceStatus(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "device status: %v", err)

@@ -49,7 +49,9 @@ func (p Plugin) Manifest() core.Manifest {
 func (p Plugin) AgentsMD() string { return agentsMD }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
-	sonosv1.RegisterSonosServiceServer(server, &service{client: p.client})
+	if p.client != nil {
+		sonosv1.RegisterSonosServiceServer(server, &service{client: p.client})
+	}
 }
 
 func (p Plugin) Collectors() []prometheus.Collector {

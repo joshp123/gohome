@@ -75,7 +75,9 @@ func (p Plugin) AgentsMD() string {
 }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
-	RegisterHikvisionService(server, p.client, p.stream, p.alarms, p.frames)
+	if p.client != nil {
+		RegisterHikvisionService(server, p.client, p.stream, p.alarms, p.frames)
+	}
 }
 
 func (p Plugin) Collectors() []prometheus.Collector {

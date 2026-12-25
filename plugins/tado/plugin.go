@@ -71,7 +71,9 @@ func (p Plugin) OAuthDeclaration() oauth.Declaration {
 }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
-	RegisterTadoService(server, p.client)
+	if p.client != nil {
+		RegisterTadoService(server, p.client)
+	}
 }
 
 func (p Plugin) Collectors() []prometheus.Collector {

@@ -14,9 +14,6 @@ import (
 )
 
 func (s *service) ListAlarms(ctx context.Context, req *hikvisionv1.ListAlarmsRequest) (*hikvisionv1.ListAlarmsResponse, error) {
-	if err := s.configured(); err != nil {
-		return nil, err
-	}
 	if req.GetSince() == nil {
 		return nil, status.Error(codes.InvalidArgument, "since is required")
 	}
@@ -40,9 +37,6 @@ func (s *service) ListAlarms(ctx context.Context, req *hikvisionv1.ListAlarmsReq
 }
 
 func (s *service) WatchAlarms(_ *hikvisionv1.WatchAlarmsRequest, server grpc.ServerStreamingServer[hikvisionv1.Alarm]) error {
-	if err := s.configured(); err != nil {
-		return err
-	}
 	if s.alarms == nil {
 		return status.Error(codes.FailedPrecondition, "alarm log polling is off (Nix: alarmLogPolling.enable), so gohome does not watch alarms; ListAlarms reads the log on request")
 	}
@@ -65,9 +59,6 @@ func (s *service) WatchAlarms(_ *hikvisionv1.WatchAlarmsRequest, server grpc.Ser
 }
 
 func (s *service) GetFrame(ctx context.Context, req *hikvisionv1.GetFrameRequest) (*hikvisionv1.GetFrameResponse, error) {
-	if err := s.configured(); err != nil {
-		return nil, err
-	}
 	if req.GetAt() == nil {
 		return nil, status.Error(codes.InvalidArgument, "at is required")
 	}

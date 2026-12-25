@@ -5,8 +5,6 @@ import (
 
 	internetv1 "github.com/joshp123/gohome/proto/gen/plugins/internet/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -21,9 +19,6 @@ func RegisterInternetService(server *grpc.Server, prober *Prober) {
 }
 
 func (s *grpcService) GetInternetStatus(_ context.Context, _ *internetv1.GetInternetStatusRequest) (*internetv1.GetInternetStatusResponse, error) {
-	if s.prober == nil {
-		return nil, status.Error(codes.FailedPrecondition, "internet prober not configured")
-	}
 	snap := s.prober.Snapshot()
 	out := &internetv1.InternetStatus{
 		WanUp:      snap.WanUp,

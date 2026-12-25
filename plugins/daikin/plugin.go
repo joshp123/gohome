@@ -81,7 +81,9 @@ func (p Plugin) RateLimits() rate.Declaration {
 }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
-	RegisterDaikinService(server, p.client)
+	if p.client != nil {
+		RegisterDaikinService(server, p.client)
+	}
 }
 
 func (p Plugin) Collectors() []prometheus.Collector {

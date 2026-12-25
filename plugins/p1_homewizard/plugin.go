@@ -57,7 +57,9 @@ func (p Plugin) AgentsMD() string {
 }
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
-	RegisterP1HomewizardService(server, p.client)
+	if p.client != nil {
+		RegisterP1HomewizardService(server, p.client)
+	}
 }
 
 func (p Plugin) Collectors() []prometheus.Collector {

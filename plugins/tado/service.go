@@ -25,10 +25,6 @@ func RegisterTadoService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) ListZones(ctx context.Context, _ *v1.ListZonesRequest) (*v1.ListZonesResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "tado client not configured")
-	}
-
 	zones, err := s.client.Zones(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list zones: %v", err)
@@ -46,10 +42,6 @@ func (s *service) ListZones(ctx context.Context, _ *v1.ListZonesRequest) (*v1.Li
 }
 
 func (s *service) SetTemperature(ctx context.Context, req *v1.SetTemperatureRequest) (*v1.SetTemperatureResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "tado client not configured")
-	}
-
 	zoneID, err := strconv.Atoi(req.ZoneId)
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid zone_id: %v", err)
@@ -63,9 +55,6 @@ func (s *service) SetTemperature(ctx context.Context, req *v1.SetTemperatureRequ
 }
 
 func (s *service) GetSourceData(ctx context.Context, req *v1.GetSourceDataRequest) (*v1.GetSourceDataResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "tado client not configured")
-	}
 	var suffix string
 	switch req.GetResource() {
 	case v1.GetSourceDataRequest_ZONES:

@@ -22,9 +22,6 @@ func RegisterWeheatService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) ListHeatPumps(ctx context.Context, req *weheatv1.ListHeatPumpsRequest) (*weheatv1.ListHeatPumpsResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	var state *weheatapi.DeviceState
 	if req != nil && req.State != nil {
 		value := weheatapi.DeviceState(req.GetState())
@@ -43,9 +40,6 @@ func (s *service) ListHeatPumps(ctx context.Context, req *weheatv1.ListHeatPumps
 }
 
 func (s *service) GetHeatPump(ctx context.Context, req *weheatv1.GetHeatPumpRequest) (*weheatv1.GetHeatPumpResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	pump, err := s.client.HeatPump(ctx, req.GetHeatPumpId())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get heat pump: %v", err)
@@ -54,9 +48,6 @@ func (s *service) GetHeatPump(ctx context.Context, req *weheatv1.GetHeatPumpRequ
 }
 
 func (s *service) GetLatestTelemetry(ctx context.Context, req *weheatv1.GetLatestTelemetryRequest) (*weheatv1.GetLatestTelemetryResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	heatPumpID := req.GetHeatPumpId()
 	if heatPumpID == "" {
 		pumps, err := s.client.ListHeatPumps(ctx, nil)
@@ -122,9 +113,6 @@ func (s *service) GetLatestTelemetry(ctx context.Context, req *weheatv1.GetLates
 }
 
 func (s *service) GetEnergySummary(ctx context.Context, req *weheatv1.GetEnergySummaryRequest) (*weheatv1.GetEnergySummaryResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	heatPumpID := req.GetHeatPumpId()
 	if heatPumpID == "" {
 		pumps, err := s.client.ListHeatPumps(ctx, nil)
@@ -159,9 +147,6 @@ func (s *service) GetEnergySummary(ctx context.Context, req *weheatv1.GetEnergyS
 }
 
 func (s *service) GetLatestLog(ctx context.Context, req *weheatv1.GetLatestLogRequest) (*weheatv1.GetLatestLogResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	log, err := s.client.LatestLog(ctx, req.GetHeatPumpId())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get latest log: %v", err)
@@ -174,9 +159,6 @@ func (s *service) GetLatestLog(ctx context.Context, req *weheatv1.GetLatestLogRe
 }
 
 func (s *service) GetRawLogs(ctx context.Context, req *weheatv1.GetRawLogsRequest) (*weheatv1.GetRawLogsResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	query := logQueryFromProto(req.GetQuery())
 	logs, err := s.client.RawLogs(ctx, req.GetHeatPumpId(), query)
 	if err != nil {
@@ -194,9 +176,6 @@ func (s *service) GetRawLogs(ctx context.Context, req *weheatv1.GetRawLogsReques
 }
 
 func (s *service) GetLogViews(ctx context.Context, req *weheatv1.GetLogViewsRequest) (*weheatv1.GetLogViewsResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	query := logQueryFromProto(req.GetQuery())
 	views, err := s.client.LogViews(ctx, req.GetHeatPumpId(), query)
 	if err != nil {
@@ -214,9 +193,6 @@ func (s *service) GetLogViews(ctx context.Context, req *weheatv1.GetLogViewsRequ
 }
 
 func (s *service) GetEnergyTotals(ctx context.Context, req *weheatv1.GetEnergyTotalsRequest) (*weheatv1.GetEnergyTotalsResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	energy, err := s.client.EnergyTotals(ctx, req.GetHeatPumpId())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get energy totals: %v", err)
@@ -229,9 +205,6 @@ func (s *service) GetEnergyTotals(ctx context.Context, req *weheatv1.GetEnergyTo
 }
 
 func (s *service) GetEnergyLogs(ctx context.Context, req *weheatv1.GetEnergyLogsRequest) (*weheatv1.GetEnergyLogsResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "weheat client not configured")
-	}
 	query := energyQueryFromProto(req.GetQuery())
 	logs, err := s.client.EnergyLogs(ctx, req.GetHeatPumpId(), query)
 	if err != nil {

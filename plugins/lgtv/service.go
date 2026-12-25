@@ -21,9 +21,6 @@ func RegisterLgtvService(server *grpc.Server, client *Client) {
 }
 
 func (s *grpcService) GetTelevisionStatus(ctx context.Context, _ *lgtvv1.GetTelevisionStatusRequest) (*lgtvv1.GetTelevisionStatusResponse, error) {
-	if s.client == nil {
-		return nil, status.Error(codes.FailedPrecondition, "lgtv client not configured")
-	}
 	reading, err := s.client.FetchTelevisionStatus(ctx)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "fetch lgtv status: %v", err)
