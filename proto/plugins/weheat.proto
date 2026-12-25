@@ -28,15 +28,8 @@ message ListHeatPumpsResponse {
   repeated HeatPump heat_pumps = 1;
 }
 
-message GetHeatPumpRequest {
-  string heat_pump_id = 1;
-}
-
-message GetHeatPumpResponse {
-  HeatPump heat_pump = 1;
-}
-
-message LogQuery {
+// HistoryQuery is a range of at most seven days; interval is the vendor's name for the bucket size, such as "Hour".
+message HistoryQuery {
   google.protobuf.Timestamp start_time = 1;
   google.protobuf.Timestamp end_time = 2;
   string interval = 3;
@@ -50,41 +43,18 @@ message GetLatestLogResponse {
   string json = 1;
 }
 
-message GetRawLogsRequest {
-  string heat_pump_id = 1;
-  LogQuery query = 2;
-}
-
-message GetRawLogsResponse {
-  repeated string json = 1;
-}
-
 message GetLogViewsRequest {
   string heat_pump_id = 1;
-  LogQuery query = 2;
+  HistoryQuery query = 2;
 }
 
 message GetLogViewsResponse {
   repeated string json = 1;
 }
 
-message EnergyQuery {
-  google.protobuf.Timestamp start_time = 1;
-  google.protobuf.Timestamp end_time = 2;
-  string interval = 3;
-}
-
-message GetEnergyTotalsRequest {
-  string heat_pump_id = 1;
-}
-
-message GetEnergyTotalsResponse {
-  string json = 1;
-}
-
 message GetEnergyLogsRequest {
   string heat_pump_id = 1;
-  EnergyQuery query = 2;
+  HistoryQuery query = 2;
 }
 
 message GetEnergyLogsResponse {
@@ -139,6 +109,12 @@ message HeatPumpEnergySummary {
   optional double heat_out_heating_defrost_kwh = 10;
   optional double heat_out_dhw_defrost_kwh = 11;
   optional double heat_out_cooling_kwh = 12;
+  optional double indoor_unit_electricity_in_heating_kwh = 13;
+  optional double indoor_unit_electricity_in_dhw_kwh = 14;
+  optional double indoor_unit_electricity_in_standby_kwh = 15;
+  optional double indoor_unit_electricity_in_heating_defrost_kwh = 16;
+  optional double indoor_unit_electricity_in_dhw_defrost_kwh = 17;
+  optional double indoor_unit_electricity_in_cooling_kwh = 18;
 }
 
 message GetEnergySummaryRequest {
@@ -149,18 +125,14 @@ message GetEnergySummaryResponse {
   HeatPumpEnergySummary summary = 1;
 }
 
-message WeheatConfig {
-  optional string base_url = 1;
-}
+// WeheatConfig is empty: its presence turns the plugin on.
+message WeheatConfig {}
 
 service WeheatService {
   rpc ListHeatPumps(ListHeatPumpsRequest) returns (ListHeatPumpsResponse);
-  rpc GetHeatPump(GetHeatPumpRequest) returns (GetHeatPumpResponse);
   rpc GetLatestTelemetry(GetLatestTelemetryRequest) returns (GetLatestTelemetryResponse);
   rpc GetEnergySummary(GetEnergySummaryRequest) returns (GetEnergySummaryResponse);
   rpc GetLatestLog(GetLatestLogRequest) returns (GetLatestLogResponse);
-  rpc GetRawLogs(GetRawLogsRequest) returns (GetRawLogsResponse);
   rpc GetLogViews(GetLogViewsRequest) returns (GetLogViewsResponse);
-  rpc GetEnergyTotals(GetEnergyTotalsRequest) returns (GetEnergyTotalsResponse);
   rpc GetEnergyLogs(GetEnergyLogsRequest) returns (GetEnergyLogsResponse);
 }

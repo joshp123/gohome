@@ -22,12 +22,7 @@ func RegisterWeheatService(server *grpc.Server, client *Client) {
 }
 
 func (s *service) ListHeatPumps(ctx context.Context, req *weheatv1.ListHeatPumpsRequest) (*weheatv1.ListHeatPumpsResponse, error) {
-	var state *weheatapi.DeviceState
-	if req != nil && req.State != nil {
-		value := weheatapi.DeviceState(req.GetState())
-		state = &value
-	}
-	pumps, err := s.client.ListHeatPumps(ctx, state)
+	pumps, err := s.client.ListHeatPumps(ctx, req.State)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list heat pumps: %v", err)
 	}
@@ -39,90 +34,50 @@ func (s *service) ListHeatPumps(ctx context.Context, req *weheatv1.ListHeatPumps
 	return resp, nil
 }
 
-func (s *service) GetHeatPump(ctx context.Context, req *weheatv1.GetHeatPumpRequest) (*weheatv1.GetHeatPumpResponse, error) {
-	pump, err := s.client.HeatPump(ctx, req.GetHeatPumpId())
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "get heat pump: %v", err)
-	}
-	return &weheatv1.GetHeatPumpResponse{HeatPump: toHeatPumpDetail(pump)}, nil
-}
-
 func (s *service) GetLatestTelemetry(ctx context.Context, req *weheatv1.GetLatestTelemetryRequest) (*weheatv1.GetLatestTelemetryResponse, error) {
-	heatPumpID := req.GetHeatPumpId()
-	if heatPumpID == "" {
-		pumps, err := s.client.ListHeatPumps(ctx, nil)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "list heat pumps: %v", err)
-		}
-		if len(pumps) == 0 {
-			return nil, status.Error(codes.NotFound, "no heat pumps found")
-		}
-		heatPumpID = pumps[0].ID
+	heatPumpID, err := s.heatPumpOrFirst(ctx, req.GetHeatPumpId())
+	if err != nil {
+		return nil, err
 	}
 	entry, err := s.client.LatestLog(ctx, heatPumpID)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get latest telemetry: %v", err)
 	}
 	telemetry := &weheatv1.HeatPumpTelemetry{
-		HeatPumpId:           entry.HeatPumpID,
-		Online:               entry.IsOnline,
-		WaterOutCelsius:      entry.TWaterOut,
-		WaterInCelsius:       entry.TWaterIn,
-		WaterHouseInCelsius:  entry.TWaterHouseIn,
-		WaterSetpointCelsius: entry.TThermostatSetpoint,
-		OutsideAirCelsius:    entry.TAirIn,
-		ExhaustAirCelsius:    entry.TAirOut,
-		TankTopCelsius:       entry.T1,
-		TankBottomCelsius:    entry.T2,
-		TankTargetCelsius:    entry.DhwTargetTemperature,
-		RoomCelsius:          entry.TRoom,
-		RoomTargetCelsius:    entry.TRoomTarget,
-		CompressorRpm:        entry.RPM,
-		WaterPumpActive:      entry.ControlBridgeStatusDecodedWaterPump,
-		DhwValveActive:       entry.ControlBridgeStatusDecodedDHWValve,
-		ElectricHeaterActive: entry.ControlBridgeStatusDecodedElectricHeater,
+		HeatPumpId:                entry.HeatPumpID,
+		Online:                    entry.IsOnline,
+		WaterOutCelsius:           entry.TWaterOut,
+		WaterInCelsius:            entry.TWaterIn,
+		WaterHouseInCelsius:       entry.TWaterHouseIn,
+		WaterSetpointCelsius:      entry.TThermostatSetpoint,
+		OutsideAirCelsius:         entry.TAirIn,
+		ExhaustAirCelsius:         entry.TAirOut,
+		TankTopCelsius:            entry.T1,
+		TankBottomCelsius:         entry.T2,
+		TankTargetCelsius:         entry.DhwTargetTemperature,
+		RoomCelsius:               unless(entry.TRoom, thermostatNoReading),
+		RoomTargetCelsius:         unless(entry.TRoomTarget, thermostatNoReading),
+		CompressorRpm:             entry.RPM,
+		WaterPumpActive:           entry.ControlBridgeStatusDecodedWaterPump,
+		DhwValveActive:            entry.ControlBridgeStatusDecodedDHWValve,
+		ElectricHeaterActive:      entry.ControlBridgeStatusDecodedElectricHeater,
+		OperatingStateCode:        toInt32(entry.State),
+		ElectricityInWatts:        toInt32(entry.CMMassPowerIn),
+		HeatOutWatts:              toInt32(entry.CMMassPowerOut),
+		CentralHeatingFlowPercent: toInt32(unless(entry.CentralHeatingFlow, flowNoReading)),
+		DhwFlowPercent:            toInt32(unless(entry.DHWFlow, flowNoReading)),
+		ErrorCode:                 toInt32(entry.Error),
 	}
 	if !entry.Timestamp.IsZero() {
 		telemetry.ObservedAt = timestamppb.New(entry.Timestamp)
-	}
-	if entry.State != nil {
-		v := int32(*entry.State)
-		telemetry.OperatingStateCode = &v
-	}
-	if entry.CMMassPowerIn != nil {
-		v := int32(*entry.CMMassPowerIn)
-		telemetry.ElectricityInWatts = &v
-	}
-	if entry.CMMassPowerOut != nil {
-		v := int32(*entry.CMMassPowerOut)
-		telemetry.HeatOutWatts = &v
-	}
-	if entry.CentralHeatingFlow != nil && *entry.CentralHeatingFlow < 255 {
-		v := int32(*entry.CentralHeatingFlow)
-		telemetry.CentralHeatingFlowPercent = &v
-	}
-	if entry.DHWFlow != nil && *entry.DHWFlow < 255 {
-		v := int32(*entry.DHWFlow)
-		telemetry.DhwFlowPercent = &v
-	}
-	if entry.Error != nil {
-		v := int32(*entry.Error)
-		telemetry.ErrorCode = &v
 	}
 	return &weheatv1.GetLatestTelemetryResponse{Telemetry: telemetry}, nil
 }
 
 func (s *service) GetEnergySummary(ctx context.Context, req *weheatv1.GetEnergySummaryRequest) (*weheatv1.GetEnergySummaryResponse, error) {
-	heatPumpID := req.GetHeatPumpId()
-	if heatPumpID == "" {
-		pumps, err := s.client.ListHeatPumps(ctx, nil)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "list heat pumps: %v", err)
-		}
-		if len(pumps) == 0 {
-			return nil, status.Error(codes.NotFound, "no heat pumps found")
-		}
-		heatPumpID = pumps[0].ID
+	heatPumpID, err := s.heatPumpOrFirst(ctx, req.GetHeatPumpId())
+	if err != nil {
+		return nil, err
 	}
 	totals, err := s.client.EnergyTotals(ctx, heatPumpID)
 	if err != nil {
@@ -130,18 +85,24 @@ func (s *service) GetEnergySummary(ctx context.Context, req *weheatv1.GetEnergyS
 	}
 	return &weheatv1.GetEnergySummaryResponse{
 		Summary: &weheatv1.HeatPumpEnergySummary{
-			HeatPumpId:                   totals.HeatPumpID,
-			ElectricityInHeatingKwh:      totals.TotalEInHeating,
-			ElectricityInDhwKwh:          totals.TotalEInDHW,
-			ElectricityInStandbyKwh:      totals.TotalEInStandby,
-			ElectricityInHeatingDefrostKwh: totals.TotalEInHeatingDefrost,
-			ElectricityInDhwDefrostKwh:   totals.TotalEInDHWDefrost,
-			ElectricityInCoolingKwh:      totals.TotalEInCooling,
-			HeatOutHeatingKwh:            totals.TotalEOutHeating,
-			HeatOutDhwKwh:                totals.TotalEOutDHW,
-			HeatOutHeatingDefrostKwh:     totals.TotalEOutHeatingDefrost,
-			HeatOutDhwDefrostKwh:         totals.TotalEOutDHWDefrost,
-			HeatOutCoolingKwh:            totals.TotalEOutCooling,
+			HeatPumpId:                               totals.HeatPumpID,
+			ElectricityInHeatingKwh:                  totals.TotalEInHeating,
+			ElectricityInDhwKwh:                      totals.TotalEInDHW,
+			ElectricityInStandbyKwh:                  totals.TotalEInStandby,
+			ElectricityInHeatingDefrostKwh:           totals.TotalEInHeatingDefrost,
+			ElectricityInDhwDefrostKwh:               totals.TotalEInDHWDefrost,
+			ElectricityInCoolingKwh:                  totals.TotalEInCooling,
+			HeatOutHeatingKwh:                        totals.TotalEOutHeating,
+			HeatOutDhwKwh:                            totals.TotalEOutDHW,
+			HeatOutHeatingDefrostKwh:                 totals.TotalEOutHeatingDefrost,
+			HeatOutDhwDefrostKwh:                     totals.TotalEOutDHWDefrost,
+			HeatOutCoolingKwh:                        totals.TotalEOutCooling,
+			IndoorUnitElectricityInHeatingKwh:        totals.TotalEInIUHeating,
+			IndoorUnitElectricityInDhwKwh:            totals.TotalEInIUDhw,
+			IndoorUnitElectricityInStandbyKwh:        totals.TotalEInIUStandby,
+			IndoorUnitElectricityInHeatingDefrostKwh: totals.TotalEInIUHeatingDefrost,
+			IndoorUnitElectricityInDhwDefrostKwh:     totals.TotalEInIUDhwDefrost,
+			IndoorUnitElectricityInCoolingKwh:        totals.TotalEInIUCooling,
 		},
 	}, nil
 }
@@ -158,55 +119,20 @@ func (s *service) GetLatestLog(ctx context.Context, req *weheatv1.GetLatestLogRe
 	return &weheatv1.GetLatestLogResponse{Json: string(payload)}, nil
 }
 
-func (s *service) GetRawLogs(ctx context.Context, req *weheatv1.GetRawLogsRequest) (*weheatv1.GetRawLogsResponse, error) {
-	query := logQueryFromProto(req.GetQuery())
-	logs, err := s.client.RawLogs(ctx, req.GetHeatPumpId(), query)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "get raw logs: %v", err)
-	}
-	resp := &weheatv1.GetRawLogsResponse{}
-	for _, entry := range logs {
-		payload, err := json.Marshal(entry)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "marshal raw log: %v", err)
-		}
-		resp.Json = append(resp.Json, string(payload))
-	}
-	return resp, nil
-}
-
 func (s *service) GetLogViews(ctx context.Context, req *weheatv1.GetLogViewsRequest) (*weheatv1.GetLogViewsResponse, error) {
-	query := logQueryFromProto(req.GetQuery())
-	views, err := s.client.LogViews(ctx, req.GetHeatPumpId(), query)
+	views, err := s.client.LogViews(ctx, req.GetHeatPumpId(), req.GetQuery())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get log views: %v", err)
 	}
 	resp := &weheatv1.GetLogViewsResponse{}
 	for _, entry := range views {
-		payload, err := json.Marshal(entry)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "marshal log view: %v", err)
-		}
-		resp.Json = append(resp.Json, string(payload))
+		resp.Json = append(resp.Json, string(entry))
 	}
 	return resp, nil
 }
 
-func (s *service) GetEnergyTotals(ctx context.Context, req *weheatv1.GetEnergyTotalsRequest) (*weheatv1.GetEnergyTotalsResponse, error) {
-	energy, err := s.client.EnergyTotals(ctx, req.GetHeatPumpId())
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "get energy totals: %v", err)
-	}
-	payload, err := json.Marshal(energy)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "marshal energy totals: %v", err)
-	}
-	return &weheatv1.GetEnergyTotalsResponse{Json: string(payload)}, nil
-}
-
 func (s *service) GetEnergyLogs(ctx context.Context, req *weheatv1.GetEnergyLogsRequest) (*weheatv1.GetEnergyLogsResponse, error) {
-	query := energyQueryFromProto(req.GetQuery())
-	logs, err := s.client.EnergyLogs(ctx, req.GetHeatPumpId(), query)
+	logs, err := s.client.EnergyLogs(ctx, req.GetHeatPumpId(), req.GetQuery())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "get energy logs: %v", err)
 	}
@@ -221,38 +147,6 @@ func (s *service) GetEnergyLogs(ctx context.Context, req *weheatv1.GetEnergyLogs
 	return resp, nil
 }
 
-func logQueryFromProto(query *weheatv1.LogQuery) weheatapi.LogQuery {
-	if query == nil {
-		return weheatapi.LogQuery{}
-	}
-	out := weheatapi.LogQuery{Interval: weheatapi.LogInterval(query.GetInterval())}
-	if query.StartTime != nil {
-		t := query.StartTime.AsTime()
-		out.StartTime = &t
-	}
-	if query.EndTime != nil {
-		t := query.EndTime.AsTime()
-		out.EndTime = &t
-	}
-	return out
-}
-
-func energyQueryFromProto(query *weheatv1.EnergyQuery) weheatapi.EnergyLogQuery {
-	if query == nil {
-		return weheatapi.EnergyLogQuery{}
-	}
-	out := weheatapi.EnergyLogQuery{Interval: weheatapi.EnergyInterval(query.GetInterval())}
-	if query.StartTime != nil {
-		t := query.StartTime.AsTime()
-		out.StartTime = &t
-	}
-	if query.EndTime != nil {
-		t := query.EndTime.AsTime()
-		out.EndTime = &t
-	}
-	return out
-}
-
 func toHeatPump(pump weheatapi.ReadAllHeatPump) *weheatv1.HeatPump {
 	proto := &weheatv1.HeatPump{
 		HeatPumpId:      pump.ID,
@@ -261,62 +155,46 @@ func toHeatPump(pump weheatapi.ReadAllHeatPump) *weheatv1.HeatPump {
 		FirmwareVersion: pump.FirmwareVersion,
 	}
 	if pump.Model != nil {
-		model := int32(*pump.Model)
-		proto.Model = &model
-		if name := weheatapi.HeatPumpModelName(*pump.Model); name != "" {
-			proto.ModelName = &name
-		}
+		name := weheatapi.HeatPumpModelName(*pump.Model)
+		proto.Model, proto.ModelName = toInt32(pump.Model), &name
 	}
-	state := int32(pump.State)
-	proto.State = &state
-	if pump.Status != nil {
-		status := int32(*pump.Status)
-		proto.Status = &status
-	}
+	proto.State = toInt32(&pump.State)
+	proto.Status = toInt32(pump.Status)
+	proto.BoilerType = toInt32(pump.BoilerType)
 	if pump.DHWType != nil {
-		dhw := int32(*pump.DHWType)
-		proto.DhwType = &dhw
-		value := *pump.DHWType == weheatapi.DhwTypeAvailable
-		proto.HasDhw = &value
-	}
-	if pump.BoilerType != nil {
-		boiler := int32(*pump.BoilerType)
-		proto.BoilerType = &boiler
+		hasDHW := *pump.DHWType == weheatapi.DhwTypeAvailable
+		proto.DhwType, proto.HasDhw = toInt32(pump.DHWType), &hasDHW
 	}
 	return proto
 }
 
-func toHeatPumpDetail(pump *weheatapi.ReadHeatPump) *weheatv1.HeatPump {
-	if pump == nil {
+// heatPumpOrFirst lets a caller with one heat pump leave its id out.
+func (s *service) heatPumpOrFirst(ctx context.Context, requested string) (string, error) {
+	if requested != "" {
+		return requested, nil
+	}
+	pumps, err := s.client.ListHeatPumps(ctx, nil)
+	if err != nil {
+		return "", status.Errorf(codes.Internal, "list heat pumps: %v", err)
+	}
+	if len(pumps) == 0 {
+		return "", status.Error(codes.NotFound, "no heat pumps found")
+	}
+	return pumps[0].ID, nil
+}
+
+// unless drops the value the vendor sends for "no reading".
+func unless[T comparable](value *T, noReading T) *T {
+	if value == nil || *value == noReading {
 		return nil
 	}
-	proto := &weheatv1.HeatPump{
-		HeatPumpId:   pump.ID,
-		Name:         pump.Name,
-		SerialNumber: pump.SerialNumber,
+	return value
+}
+
+func toInt32[T ~int](value *T) *int32 {
+	if value == nil {
+		return nil
 	}
-	if pump.Model != nil {
-		model := int32(*pump.Model)
-		proto.Model = &model
-		if name := weheatapi.HeatPumpModelName(*pump.Model); name != "" {
-			proto.ModelName = &name
-		}
-	}
-	state := int32(pump.State)
-	proto.State = &state
-	if pump.Status != nil {
-		status := int32(*pump.Status)
-		proto.Status = &status
-	}
-	if pump.DHWType != nil {
-		dhw := int32(*pump.DHWType)
-		proto.DhwType = &dhw
-		value := *pump.DHWType == weheatapi.DhwTypeAvailable
-		proto.HasDhw = &value
-	}
-	if pump.BoilerType != nil {
-		boiler := int32(*pump.BoilerType)
-		proto.BoilerType = &boiler
-	}
-	return proto
+	converted := int32(*value)
+	return &converted
 }

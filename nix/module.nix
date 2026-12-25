@@ -105,13 +105,9 @@ ${p1TariffLine "tariff_export_t2_eur_per_kwh" cfg.plugins.p1_homewizard.tariffEx
     sonos {
       base_url: ${textprotoString cfg.plugins.sonos.baseUrl}
     }
-  '' + optionalString (cfg.plugins.weheat != null) (''
-    weheat {
-  '' + optionalString (cfg.plugins.weheat.baseUrl != null) ''
-      base_url: ${textprotoString cfg.plugins.weheat.baseUrl}
-  '' + ''
-    }
-  '') + optionalString (cfg.plugins.shelly != null) ''
+  '' + optionalString (cfg.plugins.weheat != null) ''
+    weheat { }
+  '' + optionalString (cfg.plugins.shelly != null) ''
     shelly {
 ${lib.concatMapStringsSep "\n" (cover: ''
       covers {
@@ -430,17 +426,9 @@ in
     };
 
     plugins.weheat = mkOption {
-      type = types.nullOr (types.submodule {
-        options = {
-          baseUrl = mkOption {
-            type = types.nullOr types.str;
-            default = null;
-            description = "Weheat API base URL (default https://api.weheat.nl)";
-          };
-        };
-      });
+      type = types.nullOr (types.submodule { });
       default = null;
-      description = "Weheat plugin config (presence enables the plugin)";
+      description = "Set to { } to enable the Weheat plugin; it has no settings of its own";
     };
 
     plugins.shelly = mkOption {
