@@ -33,9 +33,6 @@ func (c *Client) SegmentsSnapshot(ctx context.Context, deviceID string) ([]segme
 }
 
 func (c *Client) currentMap(ctx context.Context, deviceID string) (vacuumMap, error) {
-	if err := c.ensureHomeData(ctx); err != nil {
-		return vacuumMap{}, err
-	}
 	if deviceID == "" {
 		devices, err := c.Devices(ctx)
 		if err != nil {
@@ -49,7 +46,7 @@ func (c *Client) currentMap(ctx context.Context, deviceID string) (vacuumMap, er
 	if snapshot, ok := c.cachedMap(deviceID); ok {
 		return snapshot.vacuumMap, nil
 	}
-	device, err := c.deviceByID(deviceID)
+	device, err := c.deviceByID(ctx, deviceID)
 	if err != nil {
 		return vacuumMap{}, err
 	}
@@ -82,10 +79,7 @@ func (c *Client) cachedMap(deviceID string) (mapSnapshot, bool) {
 
 // RecordMap reads a retained run without loading or changing the vacuum's active map.
 func (c *Client) RecordMap(ctx context.Context, deviceID string, startTime int64) ([]byte, error) {
-	if err := c.ensureHomeData(ctx); err != nil {
-		return nil, err
-	}
-	device, err := c.deviceByID(deviceID)
+	device, err := c.deviceByID(ctx, deviceID)
 	if err != nil {
 		return nil, err
 	}

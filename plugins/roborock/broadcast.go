@@ -5,107 +5,67 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
-	"time"
 )
 
-type BroadcastMessage struct {
-	DUID    string
-	IP      string
-	Version LocalProtocolVersion
+var errNotOnBroadcast = errors.New("not found on broadcast")
+
+// deviceAddress is what a vacuum announces about itself on the home network.
+type deviceAddress struct {
+	DUID string `json:"duid"`
+	IP   string `json:"ip"`
 }
 
-func DiscoverBroadcast(ctx context.Context, timeout time.Duration) ([]BroadcastMessage, error) {
-	addr := &net.UDPAddr{IP: net.IPv4zero, Port: 58866}
-	conn, err := net.ListenUDP("udp4", addr)
+// discoverDevice listens for the vacuum's own broadcasts until ctx ends.
+func discoverDevice(ctx context.Context, deviceID string) (string, error) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 58866})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer func() { _ = conn.Close() }()
+	deadline, _ := ctx.Deadline()
+	_ = conn.SetReadDeadline(deadline)
 
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetReadDeadline(deadline)
-	} else {
-		_ = conn.SetReadDeadline(time.Now().Add(timeout))
-	}
-
-	var out []BroadcastMessage
 	buf := make([]byte, 2048)
 	for {
 		n, _, err := conn.ReadFromUDP(buf)
-		if err != nil {
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
-				return out, nil
-			}
-			return out, err
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return "", fmt.Errorf("device %s %w", deviceID, errNotOnBroadcast)
 		}
-		msg, err := decodeBroadcast(buf[:n])
 		if err != nil {
-			continue
+			return "", err
 		}
-		out = append(out, msg)
+		address, err := decodeBroadcast(buf[:n])
+		if err == nil && address.DUID == deviceID && address.IP != "" {
+			return address.IP, nil
+		}
 	}
 }
 
-func decodeBroadcast(data []byte) (BroadcastMessage, error) {
-	if len(data) < 9 {
-		return BroadcastMessage{}, errors.New("broadcast too short")
+func decodeBroadcast(data []byte) (deviceAddress, error) {
+	const headerLen, checksumLen = 3 + 4 + 2 + 2, 4
+	if len(data) < headerLen+checksumLen {
+		return deviceAddress{}, errors.New("broadcast too short")
 	}
-	version := LocalProtocolVersion(string(data[:3]))
-	if version == LocalProtocolL01 {
-		return decodeBroadcastL01(data)
+	payloadEnd := headerLen + int(binary.BigEndian.Uint16(data[9:11]))
+	if payloadEnd+checksumLen > len(data) {
+		return deviceAddress{}, errors.New("broadcast payload out of range")
 	}
-	return decodeBroadcastV1(data)
-}
+	encrypted := data[headerLen:payloadEnd]
 
-func decodeBroadcastV1(data []byte) (BroadcastMessage, error) {
-	if len(data) < 3+4+2+2+4 {
-		return BroadcastMessage{}, errors.New("broadcast v1 too short")
+	var payload []byte
+	var err error
+	if LocalProtocolVersion(data[:3]) == LocalProtocolL01 {
+		payload, err = gcmDecrypt(sha256Bytes([]byte(broadcastToken)), sha256Bytes(data[:9])[:12], nil, encrypted)
+	} else {
+		payload, err = aesEcbDecrypt(encrypted, []byte(broadcastToken))
 	}
-	payloadLen := binary.BigEndian.Uint16(data[3+4+2 : 3+4+2+2])
-	payloadStart := 3 + 4 + 2 + 2
-	payloadEnd := payloadStart + int(payloadLen)
-	if payloadEnd+4 > len(data) {
-		return BroadcastMessage{}, errors.New("broadcast v1 payload out of range")
-	}
-	payloadEnc := data[payloadStart:payloadEnd]
-	key := []byte(broadcastToken)
-	payload, err := aesEcbDecrypt(payloadEnc, key)
 	if err != nil {
-		return BroadcastMessage{}, err
+		return deviceAddress{}, err
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return BroadcastMessage{}, err
-	}
-	duid, _ := parsed["duid"].(string)
-	ip, _ := parsed["ip"].(string)
-	return BroadcastMessage{DUID: duid, IP: ip, Version: LocalProtocolVersion(string(data[:3]))}, nil
-}
-
-func decodeBroadcastL01(data []byte) (BroadcastMessage, error) {
-	if len(data) < 3+4+2+2+4 {
-		return BroadcastMessage{}, errors.New("broadcast l01 too short")
-	}
-	payloadLen := binary.BigEndian.Uint16(data[3+4+2 : 3+4+2+2])
-	payloadStart := 3 + 4 + 2 + 2
-	payloadEnd := payloadStart + int(payloadLen)
-	if payloadEnd+4 > len(data) {
-		return BroadcastMessage{}, errors.New("broadcast l01 payload out of range")
-	}
-	payloadEnc := data[payloadStart:payloadEnd]
-	iv := sha256Bytes(data[:9])[:12]
-	key := sha256Bytes([]byte(broadcastToken))
-	payload, err := gcmDecrypt(key, iv, nil, payloadEnc)
-	if err != nil {
-		return BroadcastMessage{}, err
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return BroadcastMessage{}, err
-	}
-	duid, _ := parsed["duid"].(string)
-	ip, _ := parsed["ip"].(string)
-	return BroadcastMessage{DUID: duid, IP: ip, Version: LocalProtocolVersion(string(data[:3]))}, nil
+	var address deviceAddress
+	err = json.Unmarshal(payload, &address)
+	return address, err
 }

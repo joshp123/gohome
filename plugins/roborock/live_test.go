@@ -41,7 +41,7 @@ func TestLiveReadOnly(t *testing.T) {
 		t.Fatal("expected one test vacuum")
 	}
 	id := devices[0].ID
-	c.overrides[id] = host
+	c.cfg.IPOverrides[id] = host
 	defer func() {
 		for _, ch := range c.channels {
 			ch.Close()
@@ -61,7 +61,7 @@ func TestLiveReadOnly(t *testing.T) {
 		t.Logf("state=%s battery=%d error=%s cleaning records=%d latest record read", status.State, status.BatteryPercent, status.ErrorCode, status.TotalCleaningCount)
 	}
 	checkStatus()
-	device, err := c.deviceByID(id)
+	device, err := c.deviceByID(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,14 +162,14 @@ func TestLiveReadOnly(t *testing.T) {
 	}
 	gather(true)
 	c.channels[id].Close()
-	c.overrides[id] = "127.0.0.1"
+	c.cfg.IPOverrides[id] = "192.0.2.1" // nothing answers there, as when the vacuum is off the network
 	gather(false)
 	t.Log("failed read exports no previous device values")
 	c.cfg.CloudFallback = true
 	checkStatus()
 	t.Log("live MQTT fallback works with local path unavailable")
 	c.cfg.CloudFallback = false
-	c.overrides[id] = host
+	c.cfg.IPOverrides[id] = host
 	gather(true)
 	t.Log("metrics recover when local path returns")
 	mux := http.NewServeMux()

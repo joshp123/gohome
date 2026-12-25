@@ -361,18 +361,11 @@ func (s *service) requireDevice(ctx context.Context, deviceID string) (string, e
 }
 
 func mapClientError(action string, err error) error {
-	if errors.Is(err, ErrNotImplemented) {
-		return status.Errorf(codes.Unimplemented, "roborock %s not implemented", action)
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return status.Errorf(codes.DeadlineExceeded, "roborock %s timed out", action)
-	}
-	msg := err.Error()
-	if strings.Contains(msg, "not found on broadcast") {
+	if errors.Is(err, errNotOnBroadcast) {
 		return status.Errorf(codes.FailedPrecondition, "roborock %s failed: %v (set roborock.device_ip_overrides for tailscale/subnet)", action, err)
 	}
-	if strings.Contains(msg, "cloud fallback not implemented") {
-		return status.Errorf(codes.Unimplemented, "roborock %s failed: %v", action, err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return status.Errorf(codes.DeadlineExceeded, "roborock %s timed out: %v", action, err)
 	}
 	return status.Errorf(codes.Internal, "roborock %s failed: %v", action, err)
 }

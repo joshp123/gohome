@@ -11,9 +11,8 @@ import (
 )
 
 const (
-	roborockSalt       = "TXdfu$jyZ#TZHsg4"
-	broadcastToken     = "qWKYcdQWrbm9hPqe"
-	broadcastTokenSize = 16
+	roborockSalt   = "TXdfu$jyZ#TZHsg4"
+	broadcastToken = "qWKYcdQWrbm9hPqe"
 )
 
 func md5Bytes(data []byte) []byte {

@@ -17,10 +17,7 @@ func decodeDeviceObject(value any, target any) error {
 
 // CleaningHistory returns every record retained in the device's summary, oldest first.
 func (c *Client) CleaningHistory(ctx context.Context, id string) ([]CleaningRecord, error) {
-	if err := c.ensureHomeData(ctx); err != nil {
-		return nil, err
-	}
-	device, err := c.deviceByID(id)
+	device, err := c.deviceByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}

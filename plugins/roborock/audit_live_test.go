@@ -34,7 +34,7 @@ func TestLiveAPIReadOnly(t *testing.T) {
 		t.Fatalf("discovery: %v", err)
 	}
 	device := devices[0]
-	client.overrides[device.ID] = host
+	client.cfg.IPOverrides[device.ID] = host
 	defer func() {
 		for _, ch := range client.channels {
 			ch.Close()
@@ -127,7 +127,7 @@ func TestLiveAPIReadOnly(t *testing.T) {
 		}
 	}
 	// Compare every newly collected status value with a separate raw device read.
-	wireDevice, err := client.deviceByID(device.ID)
+	wireDevice, err := client.deviceByID(ctx, device.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

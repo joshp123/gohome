@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
-
-var ErrNotImplemented = errors.New("roborock client not implemented")
 
 // BootstrapState captures persisted Roborock login state.
 type BootstrapState struct {
@@ -25,7 +24,6 @@ type BootstrapState struct {
 // Client talks to Roborock cloud/local APIs.
 type Client struct {
 	cfg       Config
-	bootstrap BootstrapState
 	userData  *UserData
 	api       *RoborockApiClient
 	mu        sync.Mutex
@@ -36,13 +34,14 @@ type Client struct {
 	products  map[string]HomeDataProduct
 	channels  map[string]*LocalChannel
 	ipCache   map[string]string
-	overrides map[string]string
-	mqtt      *mqttClient
-	mapCache  map[string]mapSnapshot
+	// localFailedAt holds when a device last could not be reached locally, until it is reached again.
+	localFailedAt map[string]time.Time
+	mqtt          *mqttClient
+	mapCache      map[string]mapSnapshot
 }
 
 func LoadBootstrap(path string) (BootstrapState, error) {
-	data, err := osReadFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return BootstrapState{}, fmt.Errorf("read roborock bootstrap: %w", err)
 	}
@@ -81,16 +80,15 @@ func NewClient(cfg Config) (*Client, error) {
 	api := NewRoborockApiClient(bootstrap.Username, bootstrap.BaseURL)
 
 	return &Client{
-		cfg:       cfg,
-		bootstrap: bootstrap,
-		userData:  userData,
-		api:       api,
-		devices:   make(map[string]HomeDataDevice),
-		products:  make(map[string]HomeDataProduct),
-		channels:  make(map[string]*LocalChannel),
-		ipCache:   make(map[string]string),
-		overrides: cfg.IPOverrides,
-		mapCache:  make(map[string]mapSnapshot),
+		cfg:           cfg,
+		userData:      userData,
+		api:           api,
+		devices:       make(map[string]HomeDataDevice),
+		products:      make(map[string]HomeDataProduct),
+		channels:      make(map[string]*LocalChannel),
+		ipCache:       make(map[string]string),
+		localFailedAt: make(map[string]time.Time),
+		mapCache:      make(map[string]mapSnapshot),
 	}, nil
 }
 
@@ -132,9 +130,6 @@ func (c *Client) Devices(ctx context.Context) ([]Device, error) {
 }
 
 func (c *Client) DeviceStates(ctx context.Context) ([]DeviceState, error) {
-	if err := c.ensureHomeData(ctx); err != nil {
-		return nil, err
-	}
 	devices, err := c.Devices(ctx)
 	if err != nil {
 		return nil, err
@@ -151,10 +146,7 @@ func (c *Client) DeviceStates(ctx context.Context) ([]DeviceState, error) {
 }
 
 func (c *Client) Status(ctx context.Context, deviceID string) (Status, error) {
-	if err := c.ensureHomeData(ctx); err != nil {
-		return Status{}, err
-	}
-	device, err := c.deviceByID(deviceID)
+	device, err := c.deviceByID(ctx, deviceID)
 	if err != nil {
 		return Status{}, err
 	}
@@ -236,31 +228,63 @@ func (c *Client) Status(ctx context.Context, deviceID string) (Status, error) {
 	return status, nil
 }
 
-// Only reads are retried: a lost response must not repeat a control command.
+const localRetryAfter = time.Minute
+
+// readRPC reads over the local connection. When the vacuum cannot be reached there and cloud fallback
+// is on, reads go through the cloud for a minute before the local connection is tried again.
+// Only reads are repeated: a lost answer must not repeat a control command.
 func (c *Client) readRPC(ctx context.Context, device HomeDataDevice, method string, params any) (any, error) {
-	var err error
+	if c.cfg.CloudFallback && c.localFailedRecently(device.DUID) {
+		return c.sendMQTTRPC(ctx, device, method, params)
+	}
+	var localErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		var channel *LocalChannel
 		localCtx, cancel := context.WithTimeout(ctx, localTimeout)
-		channel, err = c.getLocalChannel(localCtx, device)
+		channel, err := c.getLocalChannel(localCtx, device)
 		if err != nil {
 			cancel()
+			localErr = err
 			break
 		}
-		var result any
-		result, err = c.sendRPC(localCtx, channel, method, params)
+		result, err := c.sendRPC(localCtx, channel, method, params)
+		timedOut := localCtx.Err() != nil
 		cancel()
 		if err == nil {
 			return result, nil
 		}
-		if c.cfg.CloudFallback || channel.Connected() || ctx.Err() != nil {
+		if channel.Connected() {
+			return nil, err // the vacuum answered, with an error
+		}
+		localErr = err
+		if ctx.Err() != nil || (timedOut && c.cfg.CloudFallback) {
 			break
 		}
 	}
-	if c.cfg.CloudFallback && ctx.Err() == nil {
-		return c.sendMQTTRPC(ctx, device, method, params)
+	if !c.cfg.CloudFallback {
+		return nil, localErr
 	}
-	return nil, err
+	c.noteLocalFailure(device, localErr)
+	result, err := c.sendMQTTRPC(ctx, device, method, params)
+	if err != nil {
+		return nil, errors.Join(localErr, err)
+	}
+	return result, nil
+}
+
+func (c *Client) localFailedRecently(deviceID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	failedAt, failed := c.localFailedAt[deviceID]
+	return failed && time.Since(failedAt) < localRetryAfter
+}
+
+func (c *Client) noteLocalFailure(device HomeDataDevice, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, known := c.localFailedAt[device.DUID]; !known {
+		log.Printf("roborock %s: local connection failed, reading through the cloud: %v", device.Name, err)
+	}
+	c.localFailedAt[device.DUID] = time.Now()
 }
 
 func (c *Client) StartClean(ctx context.Context, deviceID string) error {
@@ -349,18 +373,12 @@ func (c *Client) ResetConsumable(ctx context.Context, deviceID string, consumabl
 }
 
 func (c *Client) simpleCommand(ctx context.Context, deviceID, method string, params any) error {
-	if err := c.ensureHomeData(ctx); err != nil {
-		return err
-	}
-	device, err := c.deviceByID(deviceID)
+	device, err := c.deviceByID(ctx, deviceID)
 	if err != nil {
 		return err
 	}
 	channel, err := c.getLocalChannel(ctx, device)
 	if err != nil {
-		if c.cfg.CloudFallback {
-			return fmt.Errorf("cloud fallback not implemented for command %s", method)
-		}
 		return err
 	}
 	_, err = c.sendRPC(ctx, channel, method, params)
@@ -432,31 +450,12 @@ func (c *Client) sendRPC(ctx context.Context, channel *LocalChannel, method stri
 
 func (c *Client) ensureHomeData(ctx context.Context) error {
 	c.mu.Lock()
-	if c.homeData != nil {
-		c.mu.Unlock()
+	loaded := c.homeData != nil
+	c.mu.Unlock()
+	if loaded {
 		return nil
 	}
-	c.mu.Unlock()
-
-	home, err := c.api.GetHomeDataV3(ctx, c.userData)
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.homeData = home
-	c.devices = make(map[string]HomeDataDevice)
-	for _, dev := range home.Devices {
-		c.devices[dev.DUID] = dev
-	}
-	for _, dev := range home.ReceivedDevices {
-		c.devices[dev.DUID] = dev
-	}
-	c.products = make(map[string]HomeDataProduct)
-	for _, prod := range home.Products {
-		c.products[prod.ID] = prod
-	}
-	return nil
+	return c.RefreshHomeData(ctx)
 }
 
 func (c *Client) RefreshHomeData(ctx context.Context) error {
@@ -481,7 +480,10 @@ func (c *Client) RefreshHomeData(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) deviceByID(id string) (HomeDataDevice, error) {
+func (c *Client) deviceByID(ctx context.Context, id string) (HomeDataDevice, error) {
+	if err := c.ensureHomeData(ctx); err != nil {
+		return HomeDataDevice{}, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	dev, ok := c.devices[id]
@@ -505,13 +507,20 @@ func (c *Client) getLocalChannel(ctx context.Context, device HomeDataDevice) (*L
 	if err != nil {
 		return nil, err
 	}
-	channel := NewLocalChannel(ip, device.LocalKey, device.DUID)
+	channel := NewLocalChannel(ip, device.LocalKey)
 	if err := channel.Connect(ctx); err != nil {
+		c.mu.Lock()
+		delete(c.ipCache, device.DUID) // the vacuum may have a new address
+		c.mu.Unlock()
 		return nil, err
 	}
 
 	c.mu.Lock()
 	c.channels[device.DUID] = channel
+	if _, failed := c.localFailedAt[device.DUID]; failed {
+		delete(c.localFailedAt, device.DUID)
+		log.Printf("roborock %s: local connection is back", device.Name)
+	}
 	c.mu.Unlock()
 
 	return channel, nil
@@ -519,8 +528,7 @@ func (c *Client) getLocalChannel(ctx context.Context, device HomeDataDevice) (*L
 
 func (c *Client) deviceIP(ctx context.Context, deviceID string) (string, error) {
 	c.mu.Lock()
-	if override := c.overrides[deviceID]; override != "" {
-		c.ipCache[deviceID] = override
+	if override := c.cfg.IPOverrides[deviceID]; override != "" {
 		c.mu.Unlock()
 		return override, nil
 	}
@@ -532,19 +540,14 @@ func (c *Client) deviceIP(ctx context.Context, deviceID string) (string, error) 
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	msgs, err := DiscoverBroadcast(ctx, 3*time.Second)
+	ip, err := discoverDevice(ctx, deviceID)
 	if err != nil {
 		return "", err
 	}
-	for _, msg := range msgs {
-		if msg.DUID == deviceID {
-			c.mu.Lock()
-			c.ipCache[deviceID] = msg.IP
-			c.mu.Unlock()
-			return msg.IP, nil
-		}
-	}
-	return "", fmt.Errorf("device %s not found on broadcast", deviceID)
+	c.mu.Lock()
+	c.ipCache[deviceID] = ip
+	c.mu.Unlock()
+	return ip, nil
 }
 
 func parseStatus(statusData, cleanSummary any) Status {
@@ -670,8 +673,4 @@ func parseClock(value string) (int, int, error) {
 		return 0, 0, fmt.Errorf("invalid minute %q", parts[1])
 	}
 	return hour, minute, nil
-}
-
-func osReadFile(path string) ([]byte, error) {
-	return os.ReadFile(path)
 }

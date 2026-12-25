@@ -18,7 +18,6 @@ const (
 type LocalChannel struct {
 	host         string
 	localKey     string
-	deviceID     string
 	protocol     LocalProtocolVersion
 	connectNonce uint32
 	ackNonce     *uint32
@@ -33,12 +32,11 @@ type LocalChannel struct {
 	closed         chan struct{}
 }
 
-func NewLocalChannel(host, localKey, deviceID string) *LocalChannel {
+func NewLocalChannel(host, localKey string) *LocalChannel {
 	return &LocalChannel{
 		host:         host,
 		subscribers:  make(map[int]func(RoborockMessage)),
 		localKey:     localKey,
-		deviceID:     deviceID,
 		protocol:     LocalProtocolV1,
 		connectNonce: uint32(nextInt(10000, 32767)),
 		closed:       make(chan struct{}),
@@ -53,11 +51,6 @@ func (c *LocalChannel) ProtocolVersion() LocalProtocolVersion {
 
 func (c *LocalChannel) Connect(ctx context.Context) error {
 	c.mu.Lock()
-	if c.conn != nil {
-		c.mu.Unlock()
-		return nil
-	}
-
 	dialer := net.Dialer{Timeout: localTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", fmt.Sprintf("%s:%d", c.host, localPort))
 	if err != nil {
@@ -138,7 +131,7 @@ func (c *LocalChannel) readLoop(conn net.Conn) {
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
-			c.close()
+			c.Close()
 			return
 		}
 		c.mu.Lock()
@@ -191,14 +184,9 @@ func (c *LocalChannel) Publish(ctx context.Context, msg RoborockMessage) error {
 	if err != nil {
 		return err
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := conn.SetWriteDeadline(deadline); err != nil {
-			return err
-		}
-	} else {
-		if err := conn.SetWriteDeadline(time.Now().Add(localTimeout)); err != nil {
-			return err
-		}
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		return err
 	}
 	_, err = conn.Write(payload)
 	_ = conn.SetWriteDeadline(time.Time{})
@@ -252,12 +240,6 @@ func (c *LocalChannel) closeLocked() {
 		_ = c.conn.Close()
 		c.conn = nil
 	}
-}
-
-func (c *LocalChannel) close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closeLocked()
 }
 
 func (c *LocalChannel) Connected() bool {

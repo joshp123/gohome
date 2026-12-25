@@ -12,9 +12,6 @@ func nowTimestamp() uint32 {
 }
 
 func nextInt(min, max int) int {
-	if max <= min {
-		return min
-	}
 	return rand.Intn(max-min) + min
 }
 

@@ -28,9 +28,9 @@ func (s *service) GetMapDetails(ctx context.Context, request *roborockv1.MapDeta
 	if err != nil {
 		return nil, mapClientError("decode obstacles", err)
 	}
-	device, err := s.client.deviceByID(id)
+	device, err := s.client.deviceByID(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, mapClientError("read room mapping", err)
 	}
 	result, err := s.client.readRPC(ctx, device, "get_room_mapping", nil)
 	if err != nil {
@@ -101,9 +101,9 @@ func (s *service) ListSavedMaps(ctx context.Context, request *roborockv1.DeviceS
 	if err != nil {
 		return nil, err
 	}
-	d, err := s.client.deviceByID(id)
+	d, err := s.client.deviceByID(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, mapClientError("read map list", err)
 	}
 	raw, err := s.client.readRPC(ctx, d, "get_multi_maps_list", nil)
 	if err != nil {
