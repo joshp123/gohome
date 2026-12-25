@@ -9,7 +9,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"sync"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gomedium"
@@ -50,37 +49,29 @@ var (
 		{0xfd, 0xd6, 0x63, 0xff}, // yellow
 		{0xff, 0x8b, 0xcb, 0xff}, // pink
 	}
-	colourWall             = color.NRGBA{0x8a, 0x91, 0x9c, 0xff}
-	colourObstacle         = color.NRGBA{0x2f, 0x34, 0x3c, 0xff}
-	colourUnassignedFloor  = color.NRGBA{0xb4, 0xba, 0xc4, 0xff}
-	colourLastRunPath      = color.NRGBA{0xff, 0xff, 0xff, 0xc0}
-	colourNoGoFill         = color.NRGBA{0xe0, 0x40, 0x40, 0x50}
-	colourNoGoOutline      = color.NRGBA{0xe0, 0x40, 0x40, 0xff}
-	colourNoMopFill        = color.NRGBA{0xb8, 0x77, 0xd9, 0x50}
-	colourNoMopOutline     = color.NRGBA{0xb8, 0x77, 0xd9, 0xff}
-	colourVirtualWall      = color.NRGBA{0xe0, 0x40, 0x40, 0xff}
-	colourMarkerOutline    = color.NRGBA{0x18, 0x1b, 0x1f, 0xff}
-	colourVacuum           = color.NRGBA{0xff, 0xff, 0xff, 0xff}
-	colourDock             = color.NRGBA{0x5a, 0xa4, 0x69, 0xff}
-	colourRoomLabel        = color.NRGBA{0x18, 0x1b, 0x1f, 0xe6}
-	colourRoomLabelText    = color.NRGBA{0xf4, 0xf5, 0xf7, 0xff}
-	roomLabelFace          font.Face
-	roomLabelFaceLoadError error
-	roomLabelFaceOnce      sync.Once
+	colourWall            = color.NRGBA{0x8a, 0x91, 0x9c, 0xff}
+	colourObstacle        = color.NRGBA{0x2f, 0x34, 0x3c, 0xff}
+	colourUnassignedFloor = color.NRGBA{0xb4, 0xba, 0xc4, 0xff}
+	colourLastRunPath     = color.NRGBA{0xff, 0xff, 0xff, 0xc0}
+	colourNoGoFill        = color.NRGBA{0xe0, 0x40, 0x40, 0x50}
+	colourNoGoOutline     = color.NRGBA{0xe0, 0x40, 0x40, 0xff}
+	colourNoMopFill       = color.NRGBA{0xb8, 0x77, 0xd9, 0x50}
+	colourNoMopOutline    = color.NRGBA{0xb8, 0x77, 0xd9, 0xff}
+	colourVirtualWall     = color.NRGBA{0xe0, 0x40, 0x40, 0xff}
+	colourMarkerOutline   = color.NRGBA{0x18, 0x1b, 0x1f, 0xff}
+	colourVacuum          = color.NRGBA{0xff, 0xff, 0xff, 0xff}
+	colourDock            = color.NRGBA{0x5a, 0xa4, 0x69, 0xff}
+	colourRoomLabel       = color.NRGBA{0x18, 0x1b, 0x1f, 0xe6}
+	colourRoomLabelText   = color.NRGBA{0xf4, 0xf5, 0xf7, 0xff}
 )
 
-func loadRoomLabelFace() (font.Face, error) {
-	roomLabelFaceOnce.Do(func() {
-		parsed, err := opentype.Parse(gomedium.TTF)
-		if err != nil {
-			roomLabelFaceLoadError = err
-			return
-		}
-		roomLabelFace, roomLabelFaceLoadError = opentype.NewFace(parsed, &opentype.FaceOptions{
-			Size: roomLabelFontSize, DPI: 72, Hinting: font.HintingFull,
-		})
-	})
-	return roomLabelFace, roomLabelFaceLoadError
+// newRoomLabelFace makes a face for one render: a face must not be used by two at once.
+func newRoomLabelFace() (font.Face, error) {
+	parsed, err := opentype.Parse(gomedium.TTF)
+	if err != nil {
+		return nil, err
+	}
+	return opentype.NewFace(parsed, &opentype.FaceOptions{Size: roomLabelFontSize, DPI: 72, Hinting: font.HintingFull})
 }
 
 // renderVacuumMap draws the map as a PNG. labelMode is "names" (room names),
@@ -637,7 +628,7 @@ func roomLabelText(room segmentSummary, labelMode string) string {
 // whose label box overlaps no marker or earlier label. Rooms with the least
 // space are placed first so that large rooms give way.
 func drawRoomLabels(canvas *image.NRGBA, vacuumMapData vacuumMap, crop image.Rectangle, labelMode string, occupied []image.Rectangle) error {
-	face, err := loadRoomLabelFace()
+	face, err := newRoomLabelFace()
 	if err != nil {
 		return err
 	}
@@ -662,9 +653,6 @@ func drawRoomLabels(canvas *image.NRGBA, vacuumMapData vacuumMap, crop image.Rec
 	}
 	for _, room := range vacuumMapData.rooms {
 		candidates := candidatesByRoom[room.id]
-		if len(candidates) == 0 {
-			continue
-		}
 		centroidX, centroidY := room.centroidX(), room.centroidY()
 		sort.Slice(candidates, func(i, j int) bool {
 			if candidates[i].depth != candidates[j].depth {

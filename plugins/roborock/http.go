@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/joshp123/gohome/internal/core"
@@ -43,11 +42,12 @@ func (p Plugin) RegisterHTTP(mux *http.ServeMux) {
 			}
 		}
 
-		labelMode := labelModeFromQuery(r.URL.Query().Get("labels"))
-		withTrace := boolFromQueryDefault(r.URL.Query().Get("path"), true)
-		if r.URL.Query().Get("trace") != "" {
-			withTrace = boolFromQueryDefault(r.URL.Query().Get("trace"), withTrace)
+		labelMode := r.URL.Query().Get("labels")
+		if labelMode != "" && labelMode != "names" && labelMode != "segments" {
+			http.Error(w, "labels must be names or segments", http.StatusBadRequest)
+			return
 		}
+		showLastRunPath := r.URL.Query().Get("path") != "false"
 		var png []byte
 		var err error
 		if recordID := r.URL.Query().Get("record_id"); recordID != "" {
@@ -70,11 +70,11 @@ func (p Plugin) RegisterHTTP(mux *http.ServeMux) {
 				var parsed vacuumMap
 				parsed, err = parseVacuumMap(raw, p.client.cfg.SegmentNames)
 				if err == nil {
-					png, err = renderVacuumMap(parsed, labelMode, withTrace)
+					png, err = renderVacuumMap(parsed, labelMode, showLastRunPath)
 				}
 			}
 		} else {
-			png, err = p.client.MapPNG(ctx, deviceID, labelMode, withTrace)
+			png, err = p.client.MapPNG(ctx, deviceID, labelMode, showLastRunPath)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -85,33 +85,4 @@ func (p Plugin) RegisterHTTP(mux *http.ServeMux) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(png)
 	})
-}
-
-func labelModeFromQuery(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	for _, part := range strings.Split(raw, ",") {
-		switch strings.TrimSpace(part) {
-		case "names":
-			return "names"
-		case "segments":
-			return "segments"
-		}
-	}
-	return ""
-}
-
-func boolFromQueryDefault(raw string, fallback bool) bool {
-	if raw == "" {
-		return fallback
-	}
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return fallback
-	}
 }

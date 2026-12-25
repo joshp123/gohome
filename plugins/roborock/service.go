@@ -201,9 +201,6 @@ func (s *service) ListSegments(ctx context.Context, req *roborockv1.ListSegments
 	if err != nil {
 		return nil, mapClientError("list segments", err)
 	}
-	if len(segments) == 0 {
-		log.Printf("roborock list segments: empty result (device_id=%s)", req.GetDeviceId())
-	}
 	resp := &roborockv1.ListSegmentsResponse{Segments: make([]*roborockv1.Segment, 0, len(segments))}
 	for _, seg := range segments {
 		resp.Segments = append(resp.Segments, mapSegment(seg))
@@ -241,15 +238,12 @@ func (s *service) ListRooms(ctx context.Context, req *roborockv1.ListRoomsReques
 		return nil, mapClientError("list rooms", err)
 	}
 	for _, seg := range segments {
-		label := seg.label
-		name := canonicalRoomName(label, seg.id)
 		rooms = append(rooms, &roborockv1.Room{
-			Name:      name,
+			Name:      canonicalRoomName("", seg.id),
 			SegmentId: uint32(seg.id),
-			Label:     displayRoomLabel(label, seg.id),
+			Label:     displayRoomLabel("", seg.id),
 		})
 	}
-	sort.Slice(rooms, func(i, j int) bool { return rooms[i].SegmentId < rooms[j].SegmentId })
 	return &roborockv1.ListRoomsResponse{Rooms: rooms}, nil
 }
 
@@ -261,7 +255,7 @@ func (s *service) CleanRoom(ctx context.Context, req *roborockv1.CleanRoomReques
 	if strings.TrimSpace(req.GetRoom()) == "" {
 		return nil, status.Error(codes.InvalidArgument, "room is required")
 	}
-	segmentID, err := s.resolveRoomSegment(ctx, deviceID, req.GetRoom())
+	segmentID, err := s.resolveRoomSegment(req.GetRoom())
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +357,7 @@ func mapClientError(action string, err error) error {
 	return status.Errorf(codes.Internal, "roborock %s failed: %v", action, err)
 }
 
-func (s *service) resolveRoomSegment(ctx context.Context, deviceID, room string) (uint32, error) {
+func (s *service) resolveRoomSegment(room string) (uint32, error) {
 	normalized := normalizeRoomName(room)
 	if id, ok := parseRoomSegmentID(normalized); ok {
 		return id, nil
@@ -371,18 +365,6 @@ func (s *service) resolveRoomSegment(ctx context.Context, deviceID, room string)
 	for id, name := range s.client.cfg.SegmentNames {
 		if normalizeRoomName(name) == normalized {
 			return id, nil
-		}
-	}
-	segments, err := s.client.SegmentsSnapshot(ctx, deviceID)
-	if err != nil {
-		return 0, mapClientError("list rooms", err)
-	}
-	for _, seg := range segments {
-		if normalizeRoomName(seg.label) == normalized {
-			return uint32(seg.id), nil
-		}
-		if normalizeRoomName(canonicalRoomName(seg.label, seg.id)) == normalized {
-			return uint32(seg.id), nil
 		}
 	}
 	return 0, status.Errorf(codes.NotFound, "room %q not found (try ListRooms)", room)

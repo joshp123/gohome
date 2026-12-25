@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	roborockv1 "github.com/joshp123/gohome/proto/gen/plugins/roborock/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"strconv"
 	"strings"
 )
@@ -38,7 +40,7 @@ func (s *service) GetMapDetails(ctx context.Context, request *roborockv1.MapDeta
 	}
 	entries, ok := result.([]any)
 	if !ok {
-		return nil, fmt.Errorf("invalid room mapping")
+		return nil, status.Error(codes.Internal, "invalid room mapping")
 	}
 	for _, entry := range entries {
 		fields, ok := entry.([]any)
@@ -111,7 +113,7 @@ func (s *service) ListSavedMaps(ctx context.Context, request *roborockv1.DeviceS
 	}
 	values, ok := normalizeMap(raw)
 	if !ok {
-		return nil, fmt.Errorf("invalid map list")
+		return nil, status.Error(codes.Internal, "invalid map list")
 	}
 	var data struct {
 		Maps []savedMap `json:"map_info"`

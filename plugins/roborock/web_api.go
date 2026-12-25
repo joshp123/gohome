@@ -14,7 +14,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,10 +33,8 @@ type IotLoginInfo struct {
 }
 
 type Reference struct {
-	R string `json:"r"`
 	A string `json:"a"`
 	M string `json:"m"`
-	L string `json:"l"`
 }
 
 type RRiot struct {
@@ -49,32 +46,20 @@ type RRiot struct {
 }
 
 type UserData struct {
-	UID         int64  `json:"uid"`
-	TokenType   string `json:"tokentype"`
-	Token       string `json:"token"`
-	RRUID       string `json:"rruid"`
-	Region      string `json:"region"`
-	CountryCode string `json:"countrycode"`
-	Country     string `json:"country"`
-	Nickname    string `json:"nickname"`
-	RRIOT       RRiot  `json:"rriot"`
+	Token string `json:"token"`
+	RRIOT RRiot  `json:"rriot"`
 }
 
 type HomeData struct {
 	Rooms           []HomeDataRoom    `json:"rooms"`
-	ID              int64             `json:"id"`
-	Name            string            `json:"name"`
 	Products        []HomeDataProduct `json:"products"`
 	Devices         []HomeDataDevice  `json:"devices"`
 	ReceivedDevices []HomeDataDevice  `json:"receivedDevices"`
 }
 
 type HomeDataProduct struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Model    string `json:"model"`
-	Category string `json:"category"`
-	Code     string `json:"code"`
+	ID    string `json:"id"`
+	Model string `json:"model"`
 }
 
 type HomeDataDevice struct {
@@ -83,7 +68,6 @@ type HomeDataDevice struct {
 	LocalKey     string         `json:"localKey"`
 	ProductID    string         `json:"productId"`
 	Firmware     string         `json:"fv"`
-	Online       bool           `json:"online"`
 	DeviceStatus map[string]any `json:"deviceStatus"`
 }
 
@@ -116,16 +100,14 @@ func (c *RoborockApiClient) getLoginInfo(ctx context.Context) (*IotLoginInfo, er
 	if c.info != nil {
 		return c.info, nil
 	}
-	urls := baseURLs
-	if c.baseURL != "" {
-		urls = []string{c.baseURL}
-	}
-	for _, base := range urls {
+	var failures []error
+	for _, base := range baseURLs {
 		resp, err := c.doRequest(ctx, "POST", base+"/api/v1/getUrlByEmail", map[string]string{
 			"email":           c.username,
 			"needtwostepauth": "false",
 		}, nil, nil)
 		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", base, err))
 			continue
 		}
 		code, _ := resp["code"].(float64)
@@ -133,19 +115,17 @@ func (c *RoborockApiClient) getLoginInfo(ctx context.Context) (*IotLoginInfo, er
 			return nil, fmt.Errorf("getUrlByEmail failed: %v", resp["msg"])
 		}
 		data, _ := resp["data"].(map[string]any)
-		if data == nil {
-			continue
-		}
 		country, _ := data["country"].(string)
 		countryCode := fmt.Sprintf("%v", data["countrycode"])
 		urlStr, _ := data["url"].(string)
 		if urlStr == "" {
+			failures = append(failures, fmt.Errorf("%s: no address for this account", base))
 			continue
 		}
 		c.info = &IotLoginInfo{BaseURL: urlStr, Country: country, CountryCode: countryCode}
 		return c.info, nil
 	}
-	return nil, errors.New("no response from any base url")
+	return nil, fmt.Errorf("find the account's server: %w", errors.Join(failures...))
 }
 
 func (c *RoborockApiClient) baseURLOrLogin(ctx context.Context) (string, error) {
@@ -295,16 +275,14 @@ func (c *RoborockApiClient) GetHomeID(ctx context.Context, userData *UserData) (
 		return 0, fmt.Errorf("get home id failed: %v", resp["msg"])
 	}
 	data, _ := resp["data"].(map[string]any)
-	if data == nil {
+	homeID := asFloat(data["rrHomeId"])
+	if math.IsNaN(homeID) || homeID <= 0 {
 		return 0, errors.New("missing home id")
 	}
-	return int64(asFloat(data["rrHomeId"])), nil
+	return int64(homeID), nil
 }
 
 func (c *RoborockApiClient) GetHomeDataV3(ctx context.Context, userData *UserData) (*HomeData, error) {
-	if userData == nil {
-		return nil, errors.New("userData required")
-	}
 	homeID, err := c.GetHomeID(ctx, userData)
 	if err != nil {
 		return nil, err
@@ -314,7 +292,7 @@ func (c *RoborockApiClient) GetHomeDataV3(ctx context.Context, userData *UserDat
 		return nil, errors.New("missing rriot base url")
 	}
 	headers := map[string]string{
-		"Authorization": hawkAuth(userData.RRIOT, fmt.Sprintf("/v3/user/homes/%d", homeID), nil, nil),
+		"Authorization": hawkAuth(userData.RRIOT, fmt.Sprintf("/v3/user/homes/%d", homeID)),
 	}
 	resp, err := c.doRequest(ctx, "GET", base+fmt.Sprintf("/v3/user/homes/%d", homeID), nil, headers, nil)
 	if err != nil {
@@ -383,7 +361,7 @@ func (c *RoborockApiClient) doRequest(ctx context.Context, method, rawURL string
 	}
 	var out map[string]any
 	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("http %s: %w", resp.Status, err)
 	}
 	return out, nil
 }
@@ -401,10 +379,6 @@ func asFloat(v any) float64 {
 	switch t := v.(type) {
 	case float64:
 		return t
-	case int:
-		return float64(t)
-	case int64:
-		return float64(t)
 	case string:
 		f, _ := strconv.ParseFloat(t, 64)
 		return f
@@ -413,38 +387,20 @@ func asFloat(v any) float64 {
 	}
 }
 
-func hawkAuth(rriot RRiot, urlPath string, formdata map[string]string, params map[string]string) string {
+func hawkAuth(rriot RRiot, urlPath string) string {
 	ts := time.Now().Unix()
 	nonce := randomAlphaNumeric(8)
-	paramsStr := hawkExtra(params)
-	formStr := hawkExtra(formdata)
 	prestr := strings.Join([]string{
 		rriot.U,
 		rriot.S,
 		nonce,
 		strconv.FormatInt(ts, 10),
 		md5Hex([]byte(urlPath)),
-		paramsStr,
-		formStr,
+		"", // query parameters: none
+		"", // form data: none
 	}, ":")
 	mac := base64.StdEncoding.EncodeToString(hmacSha256([]byte(rriot.H), []byte(prestr)))
 	return fmt.Sprintf("Hawk id=\"%s\",s=\"%s\",ts=\"%d\",nonce=\"%s\",mac=\"%s\"", rriot.U, rriot.S, ts, nonce, mac)
-}
-
-func hawkExtra(values map[string]string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%s", k, values[k]))
-	}
-	return md5Hex([]byte(strings.Join(parts, "&")))
 }
 
 func hmacSha256(key, data []byte) []byte {

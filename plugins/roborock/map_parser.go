@@ -34,7 +34,6 @@ const (
 
 const (
 	floorPixelOutside         = 0x00
-	floorPixelWall            = 0x01
 	floorPixelScanned         = 0x07
 	floorPixelUnassignedFloor = 0xFF
 )
@@ -106,16 +105,10 @@ type segmentSummary struct {
 }
 
 func (s segmentSummary) centroidX() int {
-	if s.pixelCount == 0 {
-		return 0
-	}
 	return int(math.Round(float64(s.sumX) / float64(s.pixelCount)))
 }
 
 func (s segmentSummary) centroidY() int {
-	if s.pixelCount == 0 {
-		return 0
-	}
 	return int(math.Round(float64(s.sumY) / float64(s.pixelCount)))
 }
 
@@ -157,11 +150,7 @@ func decompressMap(raw []byte) ([]byte, error) {
 	return raw, nil
 }
 
-func readMapBlocks(raw []byte) ([]mapBlock, error) {
-	data, err := decompressMap(raw)
-	if err != nil {
-		return nil, err
-	}
+func readMapBlocks(data []byte) ([]mapBlock, error) {
 	if len(data) < 4 {
 		return nil, fmt.Errorf("map payload too short")
 	}

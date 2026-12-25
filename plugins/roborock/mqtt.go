@@ -117,34 +117,18 @@ func (c *mqttClient) resubscribeAll(client mqtt.Client) {
 func (c *Client) mqttSession(ctx context.Context) (*mqttClient, error) {
 	c.mqttMu.Lock()
 	defer c.mqttMu.Unlock()
-	c.mu.Lock()
 	if c.mqtt != nil {
-		mc := c.mqtt
-		c.mu.Unlock()
-		return mc, nil
+		return c.mqtt, nil
 	}
-	c.mu.Unlock()
-
 	cfg, err := mqttConfigFromUserData(c.userData)
 	if err != nil {
 		return nil, err
 	}
-	mc, err := newMQTTClient(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
-	if c.mqtt == nil {
-		c.mqtt = mc
-	}
-	c.mu.Unlock()
-	return mc, nil
+	c.mqtt, err = newMQTTClient(ctx, cfg)
+	return c.mqtt, err
 }
 
 func mqttConfigFromUserData(userData *UserData) (mqttConfig, error) {
-	if userData == nil {
-		return mqttConfig{}, errors.New("missing user data")
-	}
 	rawURL := userData.RRIOT.R.M
 	if rawURL == "" {
 		return mqttConfig{}, errors.New("missing rriot mqtt url")
@@ -188,9 +172,6 @@ func newSecurityData(rriot RRiot) (securityData, []byte, error) {
 		return securityData{}, nil, err
 	}
 	hash := md5Bytes([]byte(rriot.K))
-	if len(hash) < 14 {
-		return securityData{}, nil, errors.New("invalid md5 hash")
-	}
 	endpoint := base64.StdEncoding.EncodeToString(hash[8:14])
 	return securityData{Endpoint: endpoint, Nonce: fmt.Sprintf("%x", nonce)}, nonce, nil
 }
@@ -256,7 +237,7 @@ func (c *Client) sendMQTTRPC(ctx context.Context, device HomeDataDevice, method 
 				if method != "get_map_v1" && method != "get_clean_record_map" || len(message.Payload) < 24 || int(uint16le(message.Payload, 16)) != req.RequestID {
 					continue
 				}
-				mapResp, err := decodeMapResponse(message.Payload, sec, nonce)
+				mapData, err := decodeMapResponse(message.Payload, sec, nonce)
 				if err != nil {
 					select {
 					case errCh <- err:
@@ -264,13 +245,11 @@ func (c *Client) sendMQTTRPC(ctx context.Context, device HomeDataDevice, method 
 					}
 					return
 				}
-				if mapResp.RequestID == req.RequestID {
-					select {
-					case respCh <- mapResp.Data:
-					default:
-					}
-					return
+				select {
+				case respCh <- mapData:
+				default:
 				}
+				return
 			case ProtocolRpcResponse, ProtocolGeneralResp:
 				resp, err := decodeResponsePayload(message.Payload)
 				if err != nil {
@@ -293,20 +272,13 @@ func (c *Client) sendMQTTRPC(ctx context.Context, device HomeDataDevice, method 
 					}
 					return
 				}
-				if resp.Result == nil {
+				// Any other answer only acknowledges the request; the map follows in its own message.
+				if resp.Result == "unknown_method" {
+					select {
+					case errCh <- fmt.Errorf("map request failed: %v", resp.Result):
+					default:
+					}
 					return
-				}
-				if s, ok := resp.Result.(string); ok {
-					if s == "ok" {
-						return
-					}
-					if s == "unknown_method" {
-						select {
-						case errCh <- fmt.Errorf("map request failed: %v", resp.Result):
-						default:
-						}
-						return
-					}
 				}
 			default:
 				// Ignore non-response protocol frames on the reply channel.
@@ -336,31 +308,16 @@ func (c *Client) sendMQTTRPC(ctx context.Context, device HomeDataDevice, method 
 	}
 }
 
-type mapResponse struct {
-	RequestID int
-	Data      []byte
-}
-
-func decodeMapResponse(payload []byte, sec securityData, nonce []byte) (mapResponse, error) {
-	if len(payload) < 24 {
-		return mapResponse{}, errors.New("invalid map response payload")
+func decodeMapResponse(payload []byte, sec securityData, nonce []byte) ([]byte, error) {
+	const headerLen = 24
+	if !strings.HasPrefix(string(payload[:8]), sec.Endpoint) {
+		return nil, errors.New("map response endpoint mismatch")
 	}
-	header := payload[:24]
-	body := payload[24:]
-	endpoint := string(header[:8])
-	if !strings.HasPrefix(endpoint, sec.Endpoint) {
-		return mapResponse{}, errors.New("map response endpoint mismatch")
-	}
-	reqID := int(uint16le(header, 16))
-	decrypted, err := aesCbcDecrypt(body, nonce)
+	decrypted, err := aesCbcDecrypt(payload[headerLen:], nonce)
 	if err != nil {
-		return mapResponse{}, err
+		return nil, err
 	}
-	decompressed, err := decompressMap(decrypted)
-	if err != nil {
-		return mapResponse{}, err
-	}
-	return mapResponse{RequestID: reqID, Data: decompressed}, nil
+	return decompressMap(decrypted)
 }
 
 func randomClientID() string {
