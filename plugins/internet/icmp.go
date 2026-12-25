@@ -1,8 +1,8 @@
 package internet
 
 import (
-	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"syscall"
@@ -24,21 +24,7 @@ func icmpChecksum(b []byte) uint16 {
 }
 
 // pingIPv4 sends one unprivileged ICMP Echo Request using SOCK_DGRAM IPPROTO_ICMP.
-func pingIPv4(ctx context.Context, ipStr string, seq uint16, timeout time.Duration) (time.Duration, error) {
-	ip := net.ParseIP(ipStr).To4()
-	if ip == nil {
-		return 0, fmt.Errorf("invalid IPv4 target %q", ipStr)
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return 0, context.DeadlineExceeded
-		}
-		if remaining < timeout {
-			timeout = remaining
-		}
-	}
-
+func pingIPv4(ipStr string, seq uint16, timeout time.Duration) (time.Duration, error) {
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, syscall.IPPROTO_ICMP)
 	if err != nil {
 		return 0, fmt.Errorf("open unprivileged ICMP socket: %w", err)
@@ -46,9 +32,6 @@ func pingIPv4(ctx context.Context, ipStr string, seq uint16, timeout time.Durati
 	defer func() { _ = syscall.Close(fd) }()
 
 	tv := syscall.NsecToTimeval(timeout.Nanoseconds())
-	if tv.Sec == 0 && tv.Usec == 0 {
-		tv.Usec = 1000
-	}
 	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
 		return 0, fmt.Errorf("set ICMP receive timeout: %w", err)
 	}
@@ -61,7 +44,7 @@ func pingIPv4(ctx context.Context, ipStr string, seq uint16, timeout time.Durati
 	binary.BigEndian.PutUint16(pkt[2:4], icmpChecksum(pkt))
 
 	var dst syscall.SockaddrInet4
-	copy(dst.Addr[:], ip)
+	copy(dst.Addr[:], net.ParseIP(ipStr).To4())
 
 	start := time.Now()
 	if err := syscall.Sendto(fd, pkt, 0, &dst); err != nil {
@@ -72,6 +55,9 @@ func pingIPv4(ctx context.Context, ipStr string, seq uint16, timeout time.Durati
 	for {
 		n, _, err := syscall.Recvfrom(fd, buf, 0)
 		rtt := time.Since(start)
+		if errors.Is(err, syscall.EINTR) && rtt < timeout {
+			continue // Linux does not restart a receive that has SO_RCVTIMEO, and Go's own signals interrupt it.
+		}
 		if err != nil {
 			return 0, fmt.Errorf("recv ICMP reply from %s: %w", ipStr, err)
 		}

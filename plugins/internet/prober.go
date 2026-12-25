@@ -3,8 +3,10 @@ package internet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -13,54 +15,18 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	internetv1 "github.com/joshp123/gohome/proto/gen/plugins/internet/v1"
 	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-const (
-	maxPersistedOutages = 50
-	dnsProbeTimeout     = 4 * time.Second
-	httpsProbeTimeout   = 5 * time.Second
-)
+const maxPersistedOutages = 50
 
 var icmpRTTBucketsMs = []float64{
 	0.25, 0.5, 1, 2, 3, 5, 8, 12, 20, 35, 50, 100, 250, 500, 1000,
-}
-
-// TargetSnapshot holds live ICMP probe state for one target.
-type TargetSnapshot struct {
-	Name         string
-	Role         string
-	Reachable    bool
-	LastRTTMs    *float64
-	JitterMs     *float64
-	ProbesSent   uint64
-	ProbesFailed uint64
-}
-
-// DNSSnapshot holds live state for the synthetic DNS resolver probe.
-type DNSSnapshot struct {
-	Resolver      string
-	OK            bool
-	LookupMs      *float64
-	ChecksTotal   uint64
-	FailuresTotal uint64
-	ObservedAt    time.Time
-}
-
-// HTTPSSnapshot holds live state for the lightweight HTTPS reachability probe.
-type HTTPSSnapshot struct {
-	Target        string
-	OK            bool
-	TTFBMs        *float64
-	TotalMs       *float64
-	StatusCode    uint32
-	EdgeLocation  string
-	ChecksTotal   uint64
-	FailuresTotal uint64
-	ObservedAt    time.Time
 }
 
 // OutageRecord holds one completed WAN or LAN outage interval.
@@ -71,33 +37,18 @@ type OutageRecord struct {
 	DurationSeconds float64   `json:"duration_seconds"`
 }
 
-// OutageState is persisted to disk so outages survive restarts and remote scrape gaps.
+// OutageState is the file that keeps completed outages across restarts.
 type OutageState struct {
 	WanOutagesTotal uint64         `json:"wan_outages_total"`
 	LanOutagesTotal uint64         `json:"lan_outages_total"`
 	RecentOutages   []OutageRecord `json:"recent_outages"`
 }
 
-// StatusSnapshot is an immutable snapshot of all active probes and outage tracking.
-type StatusSnapshot struct {
-	Ready                bool
-	WanUp                bool
-	GatewayUp            bool
-	Targets              []TargetSnapshot
-	DNS                  *DNSSnapshot
-	HTTPS                *HTTPSSnapshot
-	Outages              OutageState
-	ActiveOutageScope    string
-	ActiveOutageStart    time.Time
-	LastSuccessTimestamp time.Time
-	ObservedAt           time.Time
-}
-
-type pingFunc func(ctx context.Context, addr string, seq uint16, timeout time.Duration) (time.Duration, error)
+type pingFunc func(addr string, seq uint16, timeout time.Duration) (time.Duration, error)
 type dnsLookupFunc func(ctx context.Context, resolver, domain string) (time.Duration, error)
 type httpsCheckFunc func(ctx context.Context, urlStr string) (ttfb, total time.Duration, statusCode int, colo string, err error)
 
-// Prober runs concurrent background ICMP, DNS, and HTTPS health probes.
+// Prober runs concurrent background ICMP, DNS, and HTTPS health probes for as long as gohome runs.
 type Prober struct {
 	cfg RuntimeConfig
 
@@ -106,443 +57,311 @@ type Prober struct {
 	httpsFn httpsCheckFunc
 	nowFn   func() time.Time
 
-	icmpRTTHist *prometheus.HistogramVec
+	icmpRTTHist  *prometheus.HistogramVec
+	icmpSequence uint16 // only for runICMPRound
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	seq    atomic.Uint32
-
-	mu                 sync.RWMutex
-	ready              bool
-	wanUp              bool
-	gatewayUp          bool
-	hasGateway         bool
-	targets            map[string]*TargetSnapshot
-	dns                *DNSSnapshot
-	https              *HTTPSSnapshot
-	outages            OutageState
-	failSince          time.Time
-	activeOutageScope  string
-	activeOutageStart  time.Time
-	lastSuccess        time.Time
-	dnsDomainIndex     int
+	mu                sync.Mutex
+	status            *internetv1.InternetStatus // everything but the outages
+	lastSuccess       time.Time                  // zero until the first ICMP round
+	outages           OutageState
+	failSince         time.Time
+	activeOutageScope string
+	activeOutageStart time.Time
 }
 
 // NewProber creates and starts background active network probing.
 func NewProber(cfg RuntimeConfig) *Prober {
 	p := newProberUnstarted(cfg)
-	p.start()
+	go every(icmpInterval, p.runICMPRound)
+	go every(dnsInterval, p.runDNSRound)
+	go every(httpsInterval, p.runHTTPSRound)
 	return p
 }
 
+func every(interval time.Duration, round func()) {
+	round()
+	for range time.Tick(interval) {
+		round()
+	}
+}
+
 func newProberUnstarted(cfg RuntimeConfig) *Prober {
-	ctx, cancel := context.WithCancel(context.Background())
 	p := &Prober{
 		cfg:     cfg,
 		pingFn:  pingIPv4,
 		dnsFn:   defaultDNSLookup,
 		httpsFn: defaultHTTPSCheck,
-		nowFn:   func() time.Time { return time.Now().UTC() },
+		nowFn:   time.Now,
 		icmpRTTHist: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "gohome_internet_icmp_rtt_milliseconds",
 			Help:    "ICMP echo round-trip latency distribution in milliseconds",
 			Buckets: icmpRTTBucketsMs,
 		}, []string{"target", "role"}),
-		ctx:     ctx,
-		cancel:  cancel,
-		targets: make(map[string]*TargetSnapshot, len(cfg.Targets)),
+		status: &internetv1.InternetStatus{
+			Dns:   &internetv1.DnsProbeStatus{Resolver: cfg.DNSResolver},
+			Https: &internetv1.HttpsProbeStatus{Target: httpsTargetName},
+		},
 	}
-	for _, t := range cfg.Targets {
-		if t.Role == "gateway" {
-			p.hasGateway = true
-		}
-		p.targets[t.Name] = &TargetSnapshot{
-			Name: t.Name,
-			Role: t.Role,
-		}
+	for _, target := range cfg.Targets {
+		p.status.IcmpTargets = append(p.status.IcmpTargets, &internetv1.IcmpTargetStatus{Name: target.Name, Role: target.Role})
 	}
-	if cfg.DNSResolver != "" {
-		p.dns = &DNSSnapshot{Resolver: cfg.DNSResolver}
-	}
-	p.https = &HTTPSSnapshot{Target: cfg.HTTPSTargetName}
 	p.loadOutageState()
 	return p
 }
 
-func (p *Prober) start() {
-	p.wg.Add(1)
-	go p.runICMPLoop()
-
-	if p.cfg.DNSResolver != "" {
-		p.wg.Add(1)
-		go p.runDNSLoop()
-	}
-
-	p.wg.Add(1)
-	go p.runHTTPSLoop()
-}
-
-// Close stops background probe goroutines and waits for them to exit.
-func (p *Prober) Close() {
-	p.cancel()
-	p.wg.Wait()
-}
-
-func (p *Prober) runICMPLoop() {
-	defer p.wg.Done()
-	p.runICMPRound()
-	ticker := time.NewTicker(p.cfg.ICMPInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-p.ctx.Done():
-			return
-		case <-ticker.C:
-			p.runICMPRound()
-		}
-	}
-}
-
 func (p *Prober) runICMPRound() {
-	seq := uint16(p.seq.Add(1))
 	type result struct {
-		target ProbeTarget
-		rtt    time.Duration
-		err    error
+		rtt time.Duration
+		err error
 	}
 	results := make([]result, len(p.cfg.Targets))
-	var roundWG sync.WaitGroup
+	p.icmpSequence++
+	sequence := p.icmpSequence
+	var round sync.WaitGroup
 	for i, target := range p.cfg.Targets {
-		roundWG.Add(1)
-		go func(idx int, t ProbeTarget) {
-			defer roundWG.Done()
-			probeCtx, cancel := context.WithTimeout(p.ctx, p.cfg.ICMPTimeout)
-			defer cancel()
-			rtt, err := p.pingFn(probeCtx, t.Address, seq, p.cfg.ICMPTimeout)
-			results[idx] = result{target: t, rtt: rtt, err: err}
-		}(i, target)
+		round.Add(1)
+		go func() {
+			defer round.Done()
+			results[i].rtt, results[i].err = p.pingFn(target.Address, sequence, icmpTimeout)
+		}()
 	}
-	roundWG.Wait()
+	round.Wait()
 
-	now := p.nowFn()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	anyExternalUp := false
-	gatewayUp := !p.hasGateway
-
-	for _, res := range results {
-		st := p.targets[res.target.Name]
-		st.ProbesSent++
-		if res.err != nil {
-			st.ProbesFailed++
-			st.Reachable = false
+	wanUp, gatewayUp := false, false
+	var failures []error
+	for i, target := range p.status.IcmpTargets {
+		target.ProbesSent++
+		target.Reachable = results[i].err == nil
+		if !target.Reachable {
+			target.ProbesFailed++
+			failures = append(failures, results[i].err)
 			continue
 		}
-		st.Reachable = true
-		rttMs := float64(res.rtt.Microseconds()) / 1000.0
-		if st.LastRTTMs != nil {
-			diff := math.Abs(rttMs - *st.LastRTTMs)
-			if st.JitterMs == nil {
-				j := diff
-				st.JitterMs = &j
-			} else {
-				j := *st.JitterMs + (diff-*st.JitterMs)/8.0
-				st.JitterMs = &j
+		rttMs := milliseconds(results[i].rtt)
+		if target.LastRttMilliseconds != nil {
+			difference := math.Abs(rttMs - *target.LastRttMilliseconds)
+			jitter := difference
+			if target.JitterMilliseconds != nil {
+				jitter = *target.JitterMilliseconds + (difference-*target.JitterMilliseconds)/8.0
 			}
+			target.JitterMilliseconds = &jitter
 		}
-		val := rttMs
-		st.LastRTTMs = &val
-		p.icmpRTTHist.WithLabelValues(res.target.Name, res.target.Role).Observe(rttMs)
+		target.LastRttMilliseconds = &rttMs
+		p.icmpRTTHist.WithLabelValues(target.Name, target.Role).Observe(rttMs)
 
-		if res.target.Role == "gateway" {
+		if target.Role == "gateway" {
 			gatewayUp = true
 		} else {
-			anyExternalUp = true
+			wanUp = true
 		}
 	}
 
-	p.ready = true
-	p.wanUp = anyExternalUp
-	p.gatewayUp = gatewayUp
-	p.lastSuccess = now
-	p.updateOutageStateLocked(now, anyExternalUp, gatewayUp)
+	p.lastSuccess = p.nowFn()
+	p.status.WanUp = wanUp
+	p.status.GatewayUp = gatewayUp
+	p.trackOutage(p.lastSuccess, failures)
 }
 
-func (p *Prober) updateOutageStateLocked(now time.Time, wanUp, gatewayUp bool) {
-	if !wanUp {
+// trackOutage needs p.mu.
+func (p *Prober) trackOutage(now time.Time, failures []error) {
+	if !p.status.WanUp {
 		if p.failSince.IsZero() {
 			p.failSince = now
 		}
-		if p.activeOutageScope == "" && now.Sub(p.failSince) >= p.cfg.OutageThreshold {
-			scope := "wan"
-			if p.hasGateway && !gatewayUp {
-				scope = "lan"
+		if p.activeOutageScope == "" && now.Sub(p.failSince) >= outageThreshold {
+			p.activeOutageScope = "wan"
+			if !p.status.GatewayUp {
+				p.activeOutageScope = "lan"
 			}
-			p.activeOutageScope = scope
 			p.activeOutageStart = p.failSince
+			log.Printf("internet: %s outage since %s: %v", p.activeOutageScope, p.failSince.Format(time.RFC3339), failures)
 		}
 		return
 	}
-
-	// Connectivity is up; close any active confirmed outage.
-	if p.activeOutageScope != "" {
-		rec := OutageRecord{
-			Scope:           p.activeOutageScope,
-			StartedAt:       p.activeOutageStart,
-			EndedAt:         now,
-			DurationSeconds: now.Sub(p.activeOutageStart).Seconds(),
-		}
-		if p.activeOutageScope == "lan" {
-			p.outages.LanOutagesTotal++
-		} else {
-			p.outages.WanOutagesTotal++
-		}
-		p.outages.RecentOutages = append(p.outages.RecentOutages, rec)
-		if len(p.outages.RecentOutages) > maxPersistedOutages {
-			p.outages.RecentOutages = p.outages.RecentOutages[len(p.outages.RecentOutages)-maxPersistedOutages:]
-		}
-		p.activeOutageScope = ""
-		p.activeOutageStart = time.Time{}
-		p.saveOutageStateLocked()
-	}
 	p.failSince = time.Time{}
-}
+	if p.activeOutageScope == "" {
+		return
+	}
 
-func (p *Prober) runDNSLoop() {
-	defer p.wg.Done()
-	p.runDNSRound()
-	ticker := time.NewTicker(p.cfg.DNSInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-p.ctx.Done():
-			return
-		case <-ticker.C:
-			p.runDNSRound()
-		}
+	if p.activeOutageScope == "lan" {
+		p.outages.LanOutagesTotal++
+	} else {
+		p.outages.WanOutagesTotal++
+	}
+	p.outages.RecentOutages = append(p.outages.RecentOutages, OutageRecord{
+		Scope:           p.activeOutageScope,
+		StartedAt:       p.activeOutageStart.UTC(),
+		EndedAt:         now.UTC(),
+		DurationSeconds: now.Sub(p.activeOutageStart).Seconds(),
+	})
+	if extra := len(p.outages.RecentOutages) - maxPersistedOutages; extra > 0 {
+		p.outages.RecentOutages = p.outages.RecentOutages[extra:]
+	}
+	p.activeOutageScope = ""
+	p.activeOutageStart = time.Time{}
+	if err := p.saveOutageState(); err != nil {
+		log.Printf("internet: outage counts not saved, a restart will lose them: %v", err)
 	}
 }
 
 func (p *Prober) runDNSRound() {
 	p.mu.Lock()
-	domain := p.cfg.DNSProbeDomains[p.dnsDomainIndex%len(p.cfg.DNSProbeDomains)]
-	p.dnsDomainIndex++
+	domain := dnsProbeDomains[p.status.Dns.ChecksTotal%uint64(len(dnsProbeDomains))]
 	p.mu.Unlock()
 
-	probeCtx, cancel := context.WithTimeout(p.ctx, dnsProbeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout)
 	defer cancel()
-	dur, err := p.dnsFn(probeCtx, p.cfg.DNSResolver, domain)
+	lookup, err := p.dnsFn(ctx, p.cfg.DNSResolver, domain)
 
-	now := p.nowFn()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.dns == nil {
-		p.dns = &DNSSnapshot{Resolver: p.cfg.DNSResolver}
-	}
-	p.dns.ChecksTotal++
-	p.dns.ObservedAt = now
+	dns := p.status.Dns
+	logNewFailure("DNS", dns.Ok || dns.ChecksTotal == 0, err)
+	dns.ChecksTotal++
+	dns.ObservedAt = timestamppb.New(p.nowFn())
+	dns.Ok = err == nil
 	if err != nil {
-		p.dns.OK = false
-		p.dns.FailuresTotal++
+		dns.FailuresTotal++
 		return
 	}
-	ms := float64(dur.Microseconds()) / 1000.0
-	p.dns.OK = true
-	p.dns.LookupMs = &ms
-}
-
-func (p *Prober) runHTTPSLoop() {
-	defer p.wg.Done()
-	p.runHTTPSRound()
-	ticker := time.NewTicker(p.cfg.HTTPSInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-p.ctx.Done():
-			return
-		case <-ticker.C:
-			p.runHTTPSRound()
-		}
-	}
+	dns.LookupMilliseconds = proto.Float64(milliseconds(lookup))
 }
 
 func (p *Prober) runHTTPSRound() {
-	probeCtx, cancel := context.WithTimeout(p.ctx, httpsProbeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), httpsTimeout)
 	defer cancel()
-	ttfb, total, statusCode, colo, err := p.httpsFn(probeCtx, p.cfg.HTTPSURL)
+	ttfb, total, statusCode, colo, err := p.httpsFn(ctx, httpsURL)
+	if err == nil && (statusCode < 200 || statusCode >= 300) {
+		err = fmt.Errorf("%s returned HTTP %d", httpsURL, statusCode)
+	}
 
-	now := p.nowFn()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.https.ChecksTotal++
-	p.https.ObservedAt = now
-	p.https.StatusCode = uint32(statusCode)
-	p.https.EdgeLocation = colo
-	if err != nil || statusCode < 200 || statusCode >= 300 {
-		p.https.OK = false
-		p.https.FailuresTotal++
+	https := p.status.Https
+	logNewFailure("HTTPS", https.Ok || https.ChecksTotal == 0, err)
+	https.ChecksTotal++
+	https.ObservedAt = timestamppb.New(p.nowFn())
+	https.StatusCode = uint32(statusCode)
+	https.EdgeLocation = colo
+	https.Ok = err == nil
+	if err != nil {
+		https.FailuresTotal++
 		return
 	}
-	ttfbMs := float64(ttfb.Microseconds()) / 1000.0
-	totalMs := float64(total.Microseconds()) / 1000.0
-	p.https.OK = true
-	p.https.TTFBMs = &ttfbMs
-	p.https.TotalMs = &totalMs
+	https.TtfbMilliseconds = proto.Float64(milliseconds(ttfb))
+	https.TotalMilliseconds = proto.Float64(milliseconds(total))
 }
 
-// Snapshot returns a thread-safe copy of all probe states.
-func (p *Prober) Snapshot() StatusSnapshot {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
+// logNewFailure logs the first of a run of failures.
+func logNewFailure(check string, wasOK bool, err error) {
+	if err != nil && wasOK {
+		log.Printf("internet: %s check failed: %v", check, err)
+	}
+}
 
-	snap := StatusSnapshot{
-		Ready:                p.ready,
-		WanUp:                p.wanUp,
-		GatewayUp:            p.gatewayUp,
-		Targets:              make([]TargetSnapshot, 0, len(p.cfg.Targets)),
-		Outages:              OutageState{WanOutagesTotal: p.outages.WanOutagesTotal, LanOutagesTotal: p.outages.LanOutagesTotal},
-		ActiveOutageScope:    p.activeOutageScope,
-		ActiveOutageStart:    p.activeOutageStart,
-		LastSuccessTimestamp: p.lastSuccess,
-		ObservedAt:           p.nowFn(),
+func milliseconds(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000.0
+}
+
+// Snapshot returns a copy of the current state and the time of the last ICMP round, which is zero before the first.
+func (p *Prober) Snapshot() (*internetv1.InternetStatus, time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	status := proto.Clone(p.status).(*internetv1.InternetStatus)
+	status.ObservedAt = timestamppb.New(p.nowFn())
+	status.Outages = &internetv1.OutageSummary{
+		WanOutagesTotal:   p.outages.WanOutagesTotal,
+		LanOutagesTotal:   p.outages.LanOutagesTotal,
+		ActiveOutageScope: p.activeOutageScope,
 	}
-	for _, t := range p.cfg.Targets {
-		if st, ok := p.targets[t.Name]; ok {
-			cp := *st
-			if st.LastRTTMs != nil {
-				v := *st.LastRTTMs
-				cp.LastRTTMs = &v
-			}
-			if st.JitterMs != nil {
-				v := *st.JitterMs
-				cp.JitterMs = &v
-			}
-			snap.Targets = append(snap.Targets, cp)
-		}
+	if !p.activeOutageStart.IsZero() {
+		status.Outages.ActiveOutageStartedAt = timestamppb.New(p.activeOutageStart)
 	}
-	if p.dns != nil {
-		cp := *p.dns
-		if p.dns.LookupMs != nil {
-			v := *p.dns.LookupMs
-			cp.LookupMs = &v
-		}
-		snap.DNS = &cp
+	for _, record := range p.outages.RecentOutages {
+		status.Outages.RecentOutages = append(status.Outages.RecentOutages, &internetv1.OutageRecord{
+			Scope:           record.Scope,
+			StartedAt:       timestamppb.New(record.StartedAt),
+			EndedAt:         timestamppb.New(record.EndedAt),
+			DurationSeconds: record.DurationSeconds,
+		})
 	}
-	if p.https != nil {
-		cp := *p.https
-		if p.https.TTFBMs != nil {
-			v := *p.https.TTFBMs
-			cp.TTFBMs = &v
-		}
-		if p.https.TotalMs != nil {
-			v := *p.https.TotalMs
-			cp.TotalMs = &v
-		}
-		snap.HTTPS = &cp
-	}
-	if len(p.outages.RecentOutages) > 0 {
-		snap.Outages.RecentOutages = append([]OutageRecord(nil), p.outages.RecentOutages...)
-	}
-	return snap
+	return status, p.lastSuccess
 }
 
 func (p *Prober) loadOutageState() {
-	if p.cfg.StateFile == "" {
-		return
-	}
 	raw, err := os.ReadFile(p.cfg.StateFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &p.outages)
+	}
 	if err != nil {
-		return
+		log.Printf("internet: outage counts start at 0, %s is unreadable: %v", p.cfg.StateFile, err)
+		p.outages = OutageState{}
 	}
-	var state OutageState
-	if err := json.Unmarshal(raw, &state); err != nil {
-		return
-	}
-	p.outages = state
 }
 
-func (p *Prober) saveOutageStateLocked() {
-	if p.cfg.StateFile == "" {
-		return
-	}
+// saveOutageState needs p.mu.
+func (p *Prober) saveOutageState() error {
 	data, err := json.MarshalIndent(p.outages, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	dir := filepath.Dir(p.cfg.StateFile)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
+	if err := os.MkdirAll(filepath.Dir(p.cfg.StateFile), 0o755); err != nil {
+		return err
 	}
-	tmp := p.cfg.StateFile + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return
+	temporary := p.cfg.StateFile + ".tmp"
+	if err := os.WriteFile(temporary, data, 0o600); err != nil {
+		return err
 	}
-	_ = os.Rename(tmp, p.cfg.StateFile)
+	return os.Rename(temporary, p.cfg.StateFile)
 }
 
 func defaultDNSLookup(ctx context.Context, resolver, domain string) (time.Duration, error) {
 	r := &net.Resolver{
 		PreferGo: true,
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "udp", net.JoinHostPort(resolver, "53"))
 		},
 	}
 	start := time.Now()
-	addrs, err := r.LookupHost(ctx, domain)
-	elapsed := time.Since(start)
-	if err != nil {
-		return elapsed, err
-	}
-	if len(addrs) == 0 {
-		return elapsed, fmt.Errorf("dns resolver %s returned no addresses for %s", resolver, domain)
-	}
-	return elapsed, nil
+	_, err := r.LookupHost(ctx, domain)
+	return time.Since(start), err
 }
 
+// defaultHTTPSCheck opens a new connection each time, so that the timings include one.
 func defaultHTTPSCheck(ctx context.Context, urlStr string) (ttfb, total time.Duration, statusCode int, colo string, err error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true
-	client := &http.Client{
-		Timeout:   httpsProbeTimeout,
-		Transport: transport,
-	}
+	client := &http.Client{Transport: transport}
 
-	var start time.Time
+	start := time.Now()
 	var firstByte time.Time
 	trace := &httptrace.ClientTrace{
-		GotFirstResponseByte: func() {
-			if firstByte.IsZero() {
-				firstByte = time.Now()
-			}
-		},
+		GotFirstResponseByte: func() { firstByte = time.Now() },
 	}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, urlStr, nil)
 	if err != nil {
 		return 0, 0, 0, "", err
 	}
-	start = time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, time.Since(start), 0, "", err
 	}
 	defer resp.Body.Close()
 
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	total = time.Since(start)
-	if !firstByte.IsZero() {
-		ttfb = firstByte.Sub(start)
-	} else {
-		ttfb = total
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	ttfb, total = firstByte.Sub(start), time.Since(start)
+	if err != nil {
+		return ttfb, total, resp.StatusCode, "", err
 	}
-	if readErr != nil {
-		return ttfb, total, resp.StatusCode, "", readErr
-	}
-	for _, line := range strings.Split(string(body), "\n") {
-		if strings.HasPrefix(line, "colo=") {
-			colo = strings.TrimSpace(strings.TrimPrefix(line, "colo="))
+	for line := range strings.Lines(string(body)) {
+		if location, ok := strings.CutPrefix(line, "colo="); ok {
+			colo = strings.TrimSpace(location)
 			break
 		}
 	}

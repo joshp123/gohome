@@ -1,17 +1,17 @@
 # Internet Probe Plugin
 
-Vendor-agnostic, pure-Go active network probing for home LAN gateway and upstream internet health.
+Active probing of the home gateway and the internet beyond it.
 
 ## Capabilities
 
 - Concurrent unprivileged ICMP probing (`SOCK_DGRAM` `IPPROTO_ICMP`) to the local gateway and diverse external anycast targets for sub-millisecond RTT histograms, jitter, and packet loss.
 - Synthetic DNS resolution checks against the local resolver using benign public domains (never logs real user DNS queries).
 - Lightweight HTTPS reachability check measuring true TTFB (first response byte) and total duration.
-- Persisted outage detection distinguishing upstream WAN outages (gateway reachable, all external targets down) from local gateway/LAN failures, surviving remote scraper disconnects and service restarts.
+- Persisted outage detection distinguishing upstream WAN outages (gateway reachable, all external targets down) from local gateway/LAN failures. Completed outages survive restarts; one still open at a restart is counted from the restart.
 
 ## Limits
 
-- Strictly read-only passive/active health probing (~200 bytes/sec steady state). Never runs bandwidth speedtests and never inspects or logs user traffic or visited sites.
+- Small probes only, about 200 bytes a second. Never runs bandwidth speedtests and never inspects or logs user traffic or visited sites.
 - Requires unprivileged ICMP sockets (`net.ipv4.ping_group_range` covering the `gohome` user on Linux).
 
 ## RPCs
@@ -41,3 +41,8 @@ Vendor-agnostic, pure-Go active network probing for home LAN gateway and upstrea
 - `gohome_internet_last_outage_timestamp_seconds{scope="wan|lan"}`
 - `gohome_internet_scrape_success`
 - `gohome_internet_last_success_timestamp_seconds`
+
+## Errors
+
+- The log names the scope and each target's error when an outage is confirmed, and the first of a run of DNS or HTTPS failures.
+- A closed `ping_group_range` looks like a `lan` outage from the start. The logged error says `open unprivileged ICMP socket`.

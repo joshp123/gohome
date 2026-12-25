@@ -15,15 +15,11 @@ import (
 )
 
 func TestProberOutageDetectionPersistenceAndMetrics(t *testing.T) {
-	stateFile := filepath.Join(t.TempDir(), "outages.json")
-	cfg, err := ConfigFromProto(&internetv1.InternetConfig{
-		GatewayAddress:         "192.0.2.1",
-		OutageThresholdSeconds: 10,
-		StateFile:              stateFile,
-	})
+	cfg, err := ConfigFromProto(&internetv1.InternetConfig{GatewayAddress: "192.0.2.1"})
 	if err != nil {
 		t.Fatalf("ConfigFromProto failed: %v", err)
 	}
+	cfg.StateFile = filepath.Join(t.TempDir(), "outages.json")
 
 	var extDown atomic.Bool
 	var gwDown atomic.Bool
@@ -32,7 +28,7 @@ func TestProberOutageDetectionPersistenceAndMetrics(t *testing.T) {
 
 	p := newProberUnstarted(cfg)
 	p.nowFn = func() time.Time { return time.Unix(nowUnix.Load(), 0).UTC() }
-	p.pingFn = func(_ context.Context, addr string, _ uint16, _ time.Duration) (time.Duration, error) {
+	p.pingFn = func(addr string, _ uint16, _ time.Duration) (time.Duration, error) {
 		if addr == "192.0.2.1" {
 			if gwDown.Load() {
 				return 0, fmt.Errorf("gateway timeout")
@@ -55,21 +51,21 @@ func TestProberOutageDetectionPersistenceAndMetrics(t *testing.T) {
 	p.runICMPRound()
 	p.runDNSRound()
 	p.runHTTPSRound()
-	snap := p.Snapshot()
-	if !snap.WanUp || !snap.GatewayUp || !snap.Ready {
-		t.Fatalf("expected healthy initial snapshot, got %+v", snap)
+	snap, _ := p.Snapshot()
+	if !snap.WanUp || !snap.GatewayUp || !snap.Dns.Ok || !snap.Https.Ok {
+		t.Fatalf("expected healthy initial snapshot, got %v", snap)
 	}
 
 	// Simulate WAN outage (gateway stays up, all external targets fail for 15s)
 	extDown.Store(true)
 	nowUnix.Add(2)
 	p.runICMPRound()
-	if p.Snapshot().ActiveOutageScope != "" {
+	if activeOutageScope(p) != "" {
 		t.Fatalf("should not mark outage before threshold")
 	}
 	nowUnix.Add(12)
 	p.runICMPRound()
-	if got := p.Snapshot().ActiveOutageScope; got != "wan" {
+	if got := activeOutageScope(p); got != "wan" {
 		t.Fatalf("expected active outage scope=wan, got %q", got)
 	}
 
@@ -78,12 +74,12 @@ func TestProberOutageDetectionPersistenceAndMetrics(t *testing.T) {
 	nowUnix.Add(18)
 	p.runICMPRound()
 
-	after := p.Snapshot()
-	if !after.WanUp || after.ActiveOutageScope != "" {
-		t.Fatalf("expected recovered WAN state, got %+v", after)
+	after, _ := p.Snapshot()
+	if !after.WanUp || after.Outages.ActiveOutageScope != "" {
+		t.Fatalf("expected recovered WAN state, got %v", after)
 	}
 	if after.Outages.WanOutagesTotal != 1 || len(after.Outages.RecentOutages) != 1 {
-		t.Fatalf("expected 1 persisted WAN outage, got %+v", after.Outages)
+		t.Fatalf("expected 1 persisted WAN outage, got %v", after.Outages)
 	}
 	if after.Outages.RecentOutages[0].DurationSeconds != 30 {
 		t.Fatalf("expected 30s outage duration, got %.1f", after.Outages.RecentOutages[0].DurationSeconds)
@@ -94,9 +90,9 @@ func TestProberOutageDetectionPersistenceAndMetrics(t *testing.T) {
 	restarted.nowFn = p.nowFn
 	restarted.pingFn = p.pingFn
 	restarted.runICMPRound()
-	reSnap := restarted.Snapshot()
+	reSnap, _ := restarted.Snapshot()
 	if reSnap.Outages.WanOutagesTotal != 1 || len(reSnap.Outages.RecentOutages) != 1 {
-		t.Fatalf("expected persisted outage state after restart, got %+v", reSnap.Outages)
+		t.Fatalf("expected persisted outage state after restart, got %v", reSnap.Outages)
 	}
 
 	// Verify Prometheus collector gathers cleanly.
@@ -124,6 +120,11 @@ func TestProberOutageDetectionPersistenceAndMetrics(t *testing.T) {
 			t.Errorf("missing expected metric %q", want)
 		}
 	}
+}
+
+func activeOutageScope(p *Prober) string {
+	status, _ := p.Snapshot()
+	return status.Outages.ActiveOutageScope
 }
 
 func TestDefaultHTTPSCheckMeasuresTTFBAndColo(t *testing.T) {

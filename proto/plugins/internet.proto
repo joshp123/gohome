@@ -6,45 +6,15 @@ option go_package = "github.com/joshp123/gohome/proto/gen/plugins/internet/v1;in
 
 import "google/protobuf/timestamp.proto";
 
-// InternetProbeTarget names one ICMP target probed by the internet plugin.
-message InternetProbeTarget {
-  string name = 1;
-  string address = 2;
-}
-
-// InternetConfig configures vendor-agnostic active network probing (ICMP, DNS,
-// HTTPS reachability, and persisted WAN/LAN outage tracking).
+// InternetConfig configures active network probing (ICMP, DNS, HTTPS
+// reachability, and persisted WAN/LAN outage tracking).
 message InternetConfig {
-  // Local gateway IPv4 address probed with role="gateway" to separate local
-  // LAN/router stalls from upstream ISP faults, e.g. "192.0.2.1".
+  // Local gateway IPv4 address, e.g. "192.0.2.1". Required: it tells a fault in
+  // the house's own network from one at the internet provider.
   string gateway_address = 1;
-  // External IPv4 targets probed concurrently with role="external".
-  // Defaults to Cloudflare (1.1.1.1), Google (8.8.8.8), and Quad9 (9.9.9.9).
-  repeated InternetProbeTarget external_targets = 2;
-  // Seconds between ICMP probe rounds (default 2).
-  uint32 icmp_interval_seconds = 3;
-  // Per-target ICMP timeout in milliseconds (default 1500).
-  uint32 icmp_timeout_milliseconds = 4;
   // Local DNS resolver IPv4 address to test end-to-end resolution
   // (defaults to gateway_address).
   string dns_resolver = 5;
-  // Benign public domains rotated for synthetic DNS checks
-  // (defaults to example.com, cloudflare.com, google.com).
-  repeated string dns_probe_domains = 6;
-  // Seconds between DNS checks (default 30).
-  uint32 dns_interval_seconds = 7;
-  // Lightweight HTTPS probe URL (default "https://1.1.1.1/cdn-cgi/trace").
-  string https_url = 8;
-  // Label name for the HTTPS probe target (default "cloudflare").
-  string https_target_name = 9;
-  // Seconds between HTTPS checks (default 30).
-  uint32 https_interval_seconds = 10;
-  // Consecutive seconds with all external targets unreachable before recording
-  // a confirmed outage (default 10).
-  uint32 outage_threshold_seconds = 11;
-  // Path to persist outage counts and recent outage records across restarts
-  // (default "/var/lib/gohome/internet-outages.json").
-  string state_file = 12;
 }
 
 message IcmpTargetStatus {
