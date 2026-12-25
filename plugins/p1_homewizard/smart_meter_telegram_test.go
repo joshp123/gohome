@@ -31,26 +31,36 @@ func TestParseTelegramParsesDutchWinterTimestamp(t *testing.T) {
 	}
 }
 
+// The first two failures are the example in the DSMR P1 companion standard.
 func TestParseTelegramParsesPowerFailureEventLog(t *testing.T) {
-	raw := "0-0:1.0.0(260117143002W)\n1-0:99.97.0(2)(0-0:96.7.19)(260116191841W)(0000006772*s)(250813114222S)(0000005573*s)\n"
-	metrics, ok := ParseTelegram(raw)
+	metrics, ok := ParseTelegram("1-0:99.97.0(3)(0-0:96.7.19)(101208152415W)(0000000240*s)(101208151004W)(0000000301*s)(260601120000S)(0000000600*s)\n")
 	if !ok {
 		t.Fatal("ParseTelegram returned ok=false")
 	}
-	if len(metrics.PowerFailureEvents) != 2 {
-		t.Fatalf("len(PowerFailureEvents) = %d, want 2", len(metrics.PowerFailureEvents))
+	want := []PowerFailureEvent{
+		{time.Date(2010, 12, 8, 14, 24, 15, 0, time.UTC), 240},
+		{time.Date(2010, 12, 8, 14, 10, 4, 0, time.UTC), 301},
+		{time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC), 600},
 	}
-	if got, want := metrics.PowerFailureEvents[0].RestoredAt.UTC().Format(time.RFC3339), "2026-01-16T18:18:41Z"; got != want {
-		t.Fatalf("event[0] restored = %s, want %s", got, want)
+	if len(metrics.PowerFailureEvents) != len(want) {
+		t.Fatalf("read %d failures, want %d", len(metrics.PowerFailureEvents), len(want))
 	}
-	if got, want := metrics.PowerFailureEvents[0].DurationSeconds, 6772.0; got != want {
-		t.Fatalf("event[0] duration = %v, want %v", got, want)
-	}
-	if got, want := metrics.PowerFailureEvents[1].RestoredAt.UTC().Format(time.RFC3339), "2025-08-13T09:42:22Z"; got != want {
-		t.Fatalf("event[1] restored = %s, want %s", got, want)
-	}
-	if got, want := metrics.PowerFailureEvents[1].DurationSeconds, 5573.0; got != want {
-		t.Fatalf("event[1] duration = %v, want %v", got, want)
+	for i, got := range metrics.PowerFailureEvents {
+		if !got.RestoredAt.Equal(want[i].RestoredAt) || got.DurationSeconds != want[i].DurationSeconds {
+			t.Errorf("failure %d = %v, want %v", i, got, want[i])
+		}
 	}
 }
 
+// 02:30 happens twice on the night the clocks go back. The letter says which one.
+func TestParseTelegramKeepsTheRepeatedHourApart(t *testing.T) {
+	for telegram, want := range map[string]time.Time{
+		"0-0:1.0.0(261025023000S)": time.Date(2026, 10, 25, 0, 30, 0, 0, time.UTC),
+		"0-0:1.0.0(261025023000W)": time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC),
+	} {
+		metrics, ok := ParseTelegram(telegram)
+		if !ok || !metrics.Timestamp.Equal(want) {
+			t.Errorf("%s = %v, want %s", telegram, metrics.Timestamp, want)
+		}
+	}
+}

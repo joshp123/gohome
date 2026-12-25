@@ -383,13 +383,13 @@ in
           tariffExportT1EurPerKwh = mkOption {
             type = types.nullOr types.float;
             default = null;
-            description = "Export tariff T1 in EUR per kWh";
+            description = "What you are paid for each exported kWh in tariff T1, in EUR. Negative if exporting costs you money.";
           };
 
           tariffExportT2EurPerKwh = mkOption {
             type = types.nullOr types.float;
             default = null;
-            description = "Export tariff T2 in EUR per kWh";
+            description = "What you are paid for each exported kWh in tariff T2, in EUR. Negative if exporting costs you money.";
           };
         };
       });

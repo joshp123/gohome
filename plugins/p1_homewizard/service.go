@@ -1,7 +1,8 @@
 package p1_homewizard
 
 import (
-	context "context"
+	"context"
+	"log"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -41,40 +42,34 @@ func (s *service) GetReading(ctx context.Context, _ *p1v1.GetReadingRequest) (*p
 		return nil, status.Errorf(codes.Internal, "get reading: %v", err)
 	}
 	reading := &p1v1.SmartMeterReading{
-		MeterModel:            data.MeterModel,
-		WifiStrengthPercent:   data.WifiStrengthPercent,
-		TotalImportKwh:        data.TotalImportKWh,
-		TotalImportT1Kwh:      data.TotalImportT1KWh,
-		TotalImportT2Kwh:      data.TotalImportT2KWh,
-		TotalExportKwh:        data.TotalExportKWh,
-		TotalExportT1Kwh:      data.TotalExportT1KWh,
-		TotalExportT2Kwh:      data.TotalExportT2KWh,
-		ActivePowerWatts:      data.ActivePowerW,
-		ActivePowerL1Watts:    data.ActivePowerL1W,
-		ActiveCurrentAmperes:  data.ActiveCurrentA,
+		SmrVersion:             data.SMRVersion,
+		MeterModel:             data.MeterModel,
+		ActiveTariff:           data.ActiveTariff,
+		WifiStrengthPercent:    data.WifiStrengthPercent,
+		TotalImportKwh:         data.TotalImportKWh,
+		TotalImportT1Kwh:       data.TotalImportT1KWh,
+		TotalImportT2Kwh:       data.TotalImportT2KWh,
+		TotalExportKwh:         data.TotalExportKWh,
+		TotalExportT1Kwh:       data.TotalExportT1KWh,
+		TotalExportT2Kwh:       data.TotalExportT2KWh,
+		ActivePowerWatts:       data.ActivePowerW,
+		ActivePowerL1Watts:     data.ActivePowerL1W,
+		ActiveCurrentAmperes:   data.ActiveCurrentA,
 		ActiveCurrentL1Amperes: data.ActiveCurrentL1A,
-		VoltageSagL1Count:     data.VoltageSagL1Count,
-		VoltageSwellL1Count:   data.VoltageSwellL1Count,
-		AnyPowerFailCount:     data.AnyPowerFailCount,
-		LongPowerFailCount:    data.LongPowerFailCount,
+		VoltageSagL1Count:      data.VoltageSagL1Count,
+		VoltageSwellL1Count:    data.VoltageSwellL1Count,
+		AnyPowerFailCount:      data.AnyPowerFailCount,
+		LongPowerFailCount:     data.LongPowerFailCount,
 	}
-	if data.SMRVersion != nil {
-		v := int32(*data.SMRVersion)
-		reading.SmrVersion = &v
+	telegram, err := s.client.TelegramMetrics(ctx)
+	if err != nil {
+		log.Printf("p1_homewizard telegram read failed: %v", err)
 	}
-	if data.ActiveTariff != nil {
-		v := int32(*data.ActiveTariff)
-		reading.ActiveTariff = &v
-	}
-	if rawTelegram, err := s.client.Telegram(ctx); err == nil {
-		if parsed, ok := ParseTelegram(rawTelegram); ok {
-			for _, ev := range parsed.PowerFailureEvents {
-				reading.PowerFailureEvents = append(reading.PowerFailureEvents, &p1v1.PowerFailureRecord{
-					RestoredAt:      timestamppb.New(ev.RestoredAt),
-					DurationSeconds: ev.DurationSeconds,
-				})
-			}
-		}
+	for _, failure := range telegram.PowerFailureEvents {
+		reading.PowerFailureEvents = append(reading.PowerFailureEvents, &p1v1.PowerFailureRecord{
+			RestoredAt:      timestamppb.New(failure.RestoredAt),
+			DurationSeconds: failure.DurationSeconds,
+		})
 	}
 	return &p1v1.GetReadingResponse{Reading: reading}, nil
 }

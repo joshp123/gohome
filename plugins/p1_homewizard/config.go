@@ -7,13 +7,12 @@ import (
 	p1v1 "github.com/joshp123/gohome/proto/gen/plugins/p1_homewizard/v1"
 )
 
-// Config defines runtime configuration for the P1 Homewizard client.
 type Config struct {
 	BaseURL string
 	Tariffs Tariffs
 }
 
-// Tariffs define cost rates in EUR per kWh.
+// Tariffs are what a kWh costs and earns. A negative export tariff is a charge for exporting.
 type Tariffs struct {
 	ImportT1EurPerKWh float64
 	ImportT2EurPerKWh float64
@@ -26,10 +25,6 @@ func (t Tariffs) Configured() bool {
 }
 
 func ConfigFromProto(cfg *p1v1.P1HomewizardConfig) (Config, error) {
-	if cfg == nil {
-		return Config{}, fmt.Errorf("p1_homewizard config is required")
-	}
-
 	baseURL := strings.TrimSpace(cfg.BaseUrl)
 	if baseURL == "" {
 		return Config{}, fmt.Errorf("p1_homewizard base_url is required")

@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestCostBreakdownTreatsNegativeExportTariffAsCredit(t *testing.T) {
+func TestNegativeExportTariffIsACharge(t *testing.T) {
 	importT1 := 10.0
 	importT2 := 5.0
 	exportT1 := 3.0
@@ -32,13 +32,13 @@ func TestCostBreakdownTreatsNegativeExportTariffAsCredit(t *testing.T) {
 	importCost, exportCredit, totalCost := costBreakdown(data, tariffs)
 
 	if !closeEnough(importCost, 3.5) {
-		t.Fatalf("importCost = %v, want 3.5", importCost)
+		t.Fatal("importCost is not 3.5")
 	}
-	if !closeEnough(exportCredit, 0.4) {
-		t.Fatalf("exportCredit = %v, want 0.4", exportCredit)
+	if !closeEnough(exportCredit, -0.4) {
+		t.Fatal("exportCredit is not -0.4")
 	}
-	if !closeEnough(totalCost, 3.1) {
-		t.Fatalf("totalCost = %v, want 3.1", totalCost)
+	if !closeEnough(totalCost, 3.9) {
+		t.Fatal("totalCost is not 3.9")
 	}
 }
 
@@ -57,18 +57,27 @@ func TestCostBreakdownTreatsPositiveExportTariffAsCredit(t *testing.T) {
 	_, exportCredit, totalCost := costBreakdown(data, tariffs)
 
 	if !closeEnough(exportCredit, 0.3) {
-		t.Fatalf("exportCredit = %v, want 0.3", exportCredit)
+		t.Fatal("exportCredit is not 0.3")
 	}
 	if !closeEnough(totalCost, 1.7) {
-		t.Fatalf("totalCost = %v, want 1.7", totalCost)
+		t.Fatal("totalCost is not 1.7")
 	}
 }
 
-func closeEnough(got, want float64) bool {
-	return math.Abs(got-want) < 0.0000001
+// A register that the meter leaves out must not be billed as 0 kWh.
+func TestCostIsAbsentWithoutItsRegister(t *testing.T) {
+	importKWh := 10.0
+	importCost, exportCredit, totalCost := costBreakdown(Data{TotalImportT1KWh: &importKWh}, Tariffs{ImportT1EurPerKWh: 0.20, ExportT1EurPerKWh: 0.10})
+	if !closeEnough(importCost, 2) || exportCredit != nil || totalCost != nil {
+		t.Fatalf("import %v, export %v, total %v; want only the import cost", importCost, exportCredit, totalCost)
+	}
 }
 
-func TestVoltageAndWifiReadingsFollowEachScrape(t *testing.T) {
+func closeEnough(got *float64, want float64) bool {
+	return got != nil && math.Abs(*got-want) < 0.0000001
+}
+
+func TestWifiStrengthFollowsEachScrape(t *testing.T) {
 	payload := `{}`
 	status := http.StatusOK
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,12 +89,8 @@ func TestVoltageAndWifiReadingsFollowEachScrape(t *testing.T) {
 		fmt.Fprint(w, payload)
 	}))
 	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
 	registry := prometheus.NewPedanticRegistry()
-	registry.MustRegister(NewMetricsCollector(client, Tariffs{}))
+	registry.MustRegister(NewMetricsCollector(NewClient(server.URL), Tariffs{}))
 
 	for _, step := range []struct {
 		name, response string

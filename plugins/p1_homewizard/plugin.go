@@ -31,12 +31,7 @@ func NewPlugin(cfg *p1v1.P1HomewizardConfig) (Plugin, bool) {
 		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true
 	}
 
-	client, err := NewClient(runtimeCfg)
-	if err != nil {
-		return Plugin{health: core.HealthError, healthMessage: err.Error()}, true
-	}
-
-	return Plugin{client: client, tariffs: runtimeCfg.Tariffs, health: core.HealthHealthy}, true
+	return Plugin{client: NewClient(runtimeCfg.BaseURL), tariffs: runtimeCfg.Tariffs, health: core.HealthHealthy}, true
 }
 
 func (p Plugin) ID() string {

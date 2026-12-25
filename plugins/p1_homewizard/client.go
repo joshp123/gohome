@@ -3,6 +3,7 @@ package p1_homewizard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,42 +12,27 @@ import (
 	"time"
 )
 
-const (
-	requestTimeout = 10 * time.Second
-)
+const requestTimeout = 10 * time.Second
 
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
 }
 
-func NewClient(cfg Config) (*Client, error) {
-	if strings.TrimSpace(cfg.BaseURL) == "" {
-		return nil, fmt.Errorf("p1_homewizard base_url is required")
-	}
-	baseURL := strings.TrimRight(cfg.BaseURL, "/")
-	return &Client{
-		baseURL: baseURL,
-		httpClient: &http.Client{
-			Timeout: requestTimeout,
-		},
-	}, nil
+func NewClient(baseURL string) *Client {
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), httpClient: &http.Client{Timeout: requestTimeout}}
 }
 
 func (c *Client) Info(ctx context.Context) (Info, error) {
 	var info Info
-	if err := c.getJSON(ctx, "/api", &info); err != nil {
-		return Info{}, err
-	}
-	return info, nil
+	err := c.getJSON(ctx, "/api", &info)
+	return info, err
 }
 
 func (c *Client) Data(ctx context.Context) (Data, error) {
 	var data Data
-	if err := c.getJSON(ctx, "/api/v1/data", &data); err != nil {
-		return Data{}, err
-	}
-	return data, nil
+	err := c.getJSON(ctx, "/api/v1/data", &data)
+	return data, err
 }
 
 func (c *Client) RawData(ctx context.Context) ([]byte, error) {
@@ -54,11 +40,21 @@ func (c *Client) RawData(ctx context.Context) ([]byte, error) {
 }
 
 func (c *Client) Telegram(ctx context.Context) (string, error) {
-	bytes, err := c.getBytes(ctx, "/api/v1/telegram")
+	telegram, err := c.getBytes(ctx, "/api/v1/telegram")
+	return string(telegram), err
+}
+
+// TelegramMetrics reads what only the raw telegram carries.
+func (c *Client) TelegramMetrics(ctx context.Context) (TelegramMetrics, error) {
+	telegram, err := c.Telegram(ctx)
 	if err != nil {
-		return "", err
+		return TelegramMetrics{}, err
 	}
-	return string(bytes), nil
+	metrics, ok := ParseTelegram(telegram)
+	if !ok {
+		return TelegramMetrics{}, errors.New("the telegram has no reading this plugin knows")
+	}
+	return metrics, nil
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, dest any) error {

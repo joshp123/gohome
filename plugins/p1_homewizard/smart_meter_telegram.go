@@ -6,27 +6,21 @@ import (
 	"time"
 )
 
+// Info is the dongle's reply at /api.
 type Info struct {
-	ProductName    string  `json:"product_name"`
-	ProductType    string  `json:"product_type"`
-	Serial         string  `json:"serial"`
-	Firmware       string  `json:"firmware_version"`
-	APIVersion     string  `json:"api_version"`
-	MeterModel     string  `json:"meter_model"`
-	UniqueID       string  `json:"unique_id"`
-	WifiSSID       string  `json:"wifi_ssid"`
-	WifiStrength   int     `json:"wifi_strength"`
-	SMRVersion     int     `json:"smr_version"`
-	ActiveTariff   int     `json:"active_tariff"`
-	TotalImportKWh float64 `json:"total_power_import_kwh"`
-	TotalExportKWh float64 `json:"total_power_export_kwh"`
+	ProductName string `json:"product_name"`
+	ProductType string `json:"product_type"`
+	Serial      string `json:"serial"`
+	Firmware    string `json:"firmware_version"`
+	APIVersion  string `json:"api_version"`
 }
 
+// Data is the reply at /api/v1/data. HomeWizard leaves out what the smart meter does not supply.
 type Data struct {
-	SMRVersion          *int     `json:"smr_version"`
+	SMRVersion          *int32   `json:"smr_version"`
 	MeterModel          *string  `json:"meter_model"`
 	WifiStrengthPercent *float64 `json:"wifi_strength"`
-	ActiveTariff        *int     `json:"active_tariff"`
+	ActiveTariff        *int32   `json:"active_tariff"`
 	TotalImportKWh      *float64 `json:"total_power_import_kwh"`
 	TotalImportT1KWh    *float64 `json:"total_power_import_t1_kwh"`
 	TotalImportT2KWh    *float64 `json:"total_power_import_t2_kwh"`
@@ -63,18 +57,9 @@ var (
 	telegramPowerFailureEntryRe = regexp.MustCompile(`\((\d{12})([SW])\)\((\d+)\*s\)`)
 )
 
-func p1TelegramLocation() *time.Location {
-	loc, err := time.LoadLocation("Europe/Amsterdam")
-	if err != nil {
-		return time.Local
-	}
-	return loc
-}
-
 func ParseTelegram(raw string) (TelegramMetrics, bool) {
 	metrics := TelegramMetrics{}
 	ok := false
-	loc := p1TelegramLocation()
 
 	if match := telegramImportRe.FindStringSubmatch(raw); len(match) == 2 {
 		if value, err := strconv.ParseFloat(match[1], 64); err == nil {
@@ -93,7 +78,7 @@ func ParseTelegram(raw string) (TelegramMetrics, bool) {
 	}
 
 	if match := telegramTimeRe.FindStringSubmatch(raw); len(match) == 3 {
-		if parsed, err := time.ParseInLocation("060102150405", match[1], loc); err == nil {
+		if parsed, err := parseTelegramTime(match[1], match[2]); err == nil {
 			metrics.Timestamp = &parsed
 			ok = true
 		}
@@ -102,10 +87,7 @@ func ParseTelegram(raw string) (TelegramMetrics, bool) {
 	if line := telegramPowerFailureLogRe.FindString(raw); line != "" {
 		matches := telegramPowerFailureEntryRe.FindAllStringSubmatch(line, -1)
 		for _, m := range matches {
-			if len(m) != 4 {
-				continue
-			}
-			restoredAt, err := time.ParseInLocation("060102150405", m[1], loc)
+			restoredAt, err := parseTelegramTime(m[1], m[2])
 			if err != nil {
 				continue
 			}
@@ -122,4 +104,14 @@ func ParseTelegram(raw string) (TelegramMetrics, bool) {
 	}
 
 	return metrics, ok
+}
+
+// parseTelegramTime reads the meter's Dutch local time. The meter marks it S in summer and W in winter, which tells
+// apart the two 02:30s of the night the clocks go back.
+func parseTelegramTime(digits, season string) (time.Time, error) {
+	offset := time.Hour
+	if season == "S" {
+		offset = 2 * time.Hour
+	}
+	return time.ParseInLocation("060102150405", digits, time.FixedZone(season, int(offset.Seconds())))
 }
