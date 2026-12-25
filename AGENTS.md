@@ -60,6 +60,7 @@ Record a lasting decision as a short, dated ADR in `docs/adr/`.
 
 ## Docs to Read First
 
+- `PHILOSOPHY.md`
 - `README.md`
 - `plugins/<name>/AGENTS.md` for the plugin you are changing
 
