@@ -184,7 +184,7 @@ func NewMetricsCollector(client *Client) *MetricsCollector {
 		}),
 		bootCount: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "gohome_airgradient_boot_count",
-			Help: "Boot counter",
+			Help: "Measurement cycles since the device started counting; not restarts",
 		}),
 		satelliteTempCelsius: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "gohome_airgradient_satellite_temperature_celsius",
@@ -324,6 +324,7 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 func (c *MetricsCollector) applyOpenMetrics(ctx context.Context) {
 	payload, err := c.client.Metrics(ctx)
 	if err != nil {
+		log.Printf("airgradient openmetrics read failed: %v", err)
 		c.openMetricsSuccess.Set(0)
 		c.configOK.Set(math.NaN())
 		c.postOK.Set(math.NaN())

@@ -12,7 +12,7 @@ import (
 // PrinterErrorEntry records one recent printer fault and the page counter when it occurred.
 type PrinterErrorEntry struct {
 	Message   string
-	PageCount uint64
+	PageCount *uint64 // nil when the printer gives no readable count
 }
 
 // PrinterStatus holds the strongly typed reading parsed from a Brother printer's
@@ -93,13 +93,9 @@ func ParseMaintenanceCSV(raw io.Reader, observedAt time.Time) (PrinterStatus, er
 		if msg == "" {
 			continue
 		}
-		var pageCount uint64
-		if parsed := parseOptionalUint64(columns[fmt.Sprintf("Error Count %d", i)]); parsed != nil {
-			pageCount = *parsed
-		}
 		status.RecentErrors = append(status.RecentErrors, PrinterErrorEntry{
 			Message:   msg,
-			PageCount: pageCount,
+			PageCount: parseOptionalUint64(columns[fmt.Sprintf("Error Count %d", i)]),
 		})
 	}
 

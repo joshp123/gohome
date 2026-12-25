@@ -2,8 +2,8 @@ package brother
 
 import (
 	"context"
+	"log"
 	"sync"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -13,9 +13,6 @@ type MetricsCollector struct {
 	client *Client
 
 	mu          sync.Mutex
-	lastReadAt  time.Time
-	lastError   string
-	lastStatus  *PrinterStatus
 	scrapeOK    prometheus.Gauge
 	lastSuccess prometheus.Gauge
 
@@ -113,16 +110,13 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 
 	c.mu.Lock()
 	if err != nil {
-		c.lastError = err.Error()
+		log.Printf("brother source read failed: %v", err)
 		c.scrapeOK.Set(0)
 		c.scrapeOK.Collect(ch)
 		c.lastSuccess.Collect(ch)
 		c.mu.Unlock()
 		return
 	}
-	c.lastError = ""
-	c.lastReadAt = status.ObservedAt
-	c.lastStatus = &status
 	c.scrapeOK.Set(1)
 	c.lastSuccess.Set(float64(status.ObservedAt.Unix()))
 	c.mu.Unlock()
