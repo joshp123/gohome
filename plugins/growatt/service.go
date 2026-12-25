@@ -1,9 +1,7 @@
 package growatt
 
 import (
-	context "context"
-	"google.golang.org/protobuf/proto"
-	"time"
+	"context"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -29,11 +27,7 @@ func (s *service) ListPlants(ctx context.Context, _ *v1.ListPlantsRequest) (*v1.
 
 	resp := &v1.ListPlantsResponse{}
 	for _, plant := range plants {
-		resp.Plants = append(resp.Plants, &v1.Plant{
-			PlantId: plant.ID,
-			Name:    plant.Name,
-			Status:  plant.Status,
-		})
+		resp.Plants = append(resp.Plants, plantProto(plant))
 	}
 	return resp, nil
 }
@@ -49,25 +43,23 @@ func (s *service) GetPlantStatus(ctx context.Context, req *v1.GetPlantStatusRequ
 		return nil, status.Errorf(codes.Internal, "energy overview: %v", err)
 	}
 
-	statusResp := &v1.PlantStatus{
-		Plant: &v1.Plant{
-			PlantId: plant.ID,
-			Name:    plant.Name,
-			Status:  plant.Status,
-		},
+	inverter := energy.Inverter
+	reply := &v1.PlantStatus{
+		Plant:            plantProto(plant),
 		TodayEnergyKwh:   energy.TodayEnergyKWh,
 		MonthlyEnergyKwh: energy.MonthlyEnergyKWh,
 		YearlyEnergyKwh:  energy.YearlyEnergyKWh,
 		TotalEnergyKwh:   energy.TotalEnergyKWh,
 		Timezone:         energy.Timezone,
+		LastUpdateTime:   inverter.readAt.Format(timeLayout),
 	}
-	if energy.LastUpdate != nil {
-		if time.Since(*energy.LastUpdate) <= 15*time.Minute {
-			statusResp.CurrentPowerWatts = proto.Float64(energy.CurrentPowerW)
-			statusResp.Inverter = energy.Inverter
-		}
-		statusResp.LastUpdateTime = energy.LastUpdate.Format(timeLayout)
+	if inverter.current() {
+		reply.CurrentPowerWatts = &inverter.outputWatts
+		reply.Inverter = inverter.telemetry
 	}
+	return &v1.GetPlantStatusResponse{Status: reply}, nil
+}
 
-	return &v1.GetPlantStatusResponse{Status: statusResp}, nil
+func plantProto(plant Plant) *v1.Plant {
+	return &v1.Plant{PlantId: plant.ID, Name: plant.Name, Status: plant.Status}
 }

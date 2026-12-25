@@ -1,11 +1,9 @@
 package growatt
 
 import (
-	"fmt"
 	"time"
 
 	v1 "github.com/joshp123/gohome/proto/gen/plugins/growatt/v1"
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 type inverterField struct {
@@ -52,6 +50,8 @@ var inverterMetrics = map[v1.InverterQuantity]inverterMetric{
 	v1.InverterQuantity_DIAGNOSTIC_CODE:           {"gohome_growatt_inverter_diagnostic_code", "Raw vendor diagnostic code"},
 }
 
+// A MIN has one AC phase, two PV inputs and temperature channels 1, 2 and 5. The response also has fields for more, which
+// always read 0. They are left out by name because a real 0, such as the grid voltage in a power cut, must be kept.
 var inverterFields = []inverterField{
 	{"fac", v1.InverterQuantity_GRID_FREQUENCY_HERTZ, ""},
 	{"pac", v1.InverterQuantity_OUTPUT_POWER_WATTS, ""},
@@ -75,12 +75,6 @@ var inverterFields = []inverterField{
 	{"vac1", v1.InverterQuantity_GRID_VOLTAGE_VOLTS, "1"},
 	{"iac1", v1.InverterQuantity_GRID_CURRENT_AMPERES, "1"},
 	{"pac1", v1.InverterQuantity_PHASE_APPARENT_POWER_VA, "1"},
-	{"vac2", v1.InverterQuantity_GRID_VOLTAGE_VOLTS, "2"},
-	{"iac2", v1.InverterQuantity_GRID_CURRENT_AMPERES, "2"},
-	{"pac2", v1.InverterQuantity_PHASE_APPARENT_POWER_VA, "2"},
-	{"vac3", v1.InverterQuantity_GRID_VOLTAGE_VOLTS, "3"},
-	{"iac3", v1.InverterQuantity_GRID_CURRENT_AMPERES, "3"},
-	{"pac3", v1.InverterQuantity_PHASE_APPARENT_POWER_VA, "3"},
 	{"vpv1", v1.InverterQuantity_STRING_VOLTAGE_VOLTS, "1"},
 	{"ipv1", v1.InverterQuantity_STRING_CURRENT_AMPERES, "1"},
 	{"ppv1", v1.InverterQuantity_STRING_POWER_WATTS, "1"},
@@ -91,20 +85,8 @@ var inverterFields = []inverterField{
 	{"ppv2", v1.InverterQuantity_STRING_POWER_WATTS, "2"},
 	{"epv2Today", v1.InverterQuantity_STRING_TODAY_ENERGY_KWH, "2"},
 	{"epv2Total", v1.InverterQuantity_STRING_TOTAL_ENERGY_KWH, "2"},
-	{"vpv3", v1.InverterQuantity_STRING_VOLTAGE_VOLTS, "3"},
-	{"ipv3", v1.InverterQuantity_STRING_CURRENT_AMPERES, "3"},
-	{"ppv3", v1.InverterQuantity_STRING_POWER_WATTS, "3"},
-	{"epv3Today", v1.InverterQuantity_STRING_TODAY_ENERGY_KWH, "3"},
-	{"epv3Total", v1.InverterQuantity_STRING_TOTAL_ENERGY_KWH, "3"},
-	{"vpv4", v1.InverterQuantity_STRING_VOLTAGE_VOLTS, "4"},
-	{"ipv4", v1.InverterQuantity_STRING_CURRENT_AMPERES, "4"},
-	{"ppv4", v1.InverterQuantity_STRING_POWER_WATTS, "4"},
-	{"epv4Today", v1.InverterQuantity_STRING_TODAY_ENERGY_KWH, "4"},
-	{"epv4Total", v1.InverterQuantity_STRING_TOTAL_ENERGY_KWH, "4"},
 	{"temp1", v1.InverterQuantity_TEMPERATURE_CELSIUS, "1"},
 	{"temp2", v1.InverterQuantity_TEMPERATURE_CELSIUS, "2"},
-	{"temp3", v1.InverterQuantity_TEMPERATURE_CELSIUS, "3"},
-	{"temp4", v1.InverterQuantity_TEMPERATURE_CELSIUS, "4"},
 	{"temp5", v1.InverterQuantity_TEMPERATURE_CELSIUS, "5"},
 	{"sysFaultWord", v1.InverterQuantity_FAULT_WORD, "0"},
 	{"sysFaultWord1", v1.InverterQuantity_FAULT_WORD, "1"},
@@ -122,57 +104,16 @@ var inverterFields = []inverterField{
 	{"newWarnSubCode", v1.InverterQuantity_DIAGNOSTIC_CODE, "newWarnSubCode"},
 }
 
-func decodeInverterTelemetry(row map[string]any, serial, timezone string) (*v1.InverterTelemetry, error) {
-	at, err := parseGrowattTimestamp(parseString(row["time"]), timezone)
-	if err != nil || at == nil {
-		return nil, fmt.Errorf("inverter source timestamp missing or invalid")
+func decodeInverterReading(row map[string]any, serial, timezone string) (inverterReading, error) {
+	at, err := parseGrowattTimestamp(row["time"], timezone)
+	if err != nil {
+		return inverterReading{}, err
 	}
-	result := &v1.InverterTelemetry{Serial: serial, ObservedAt: at.Format(time.RFC3339)}
+	telemetry := &v1.InverterTelemetry{Serial: serial, ObservedAt: at.Format(time.RFC3339)}
 	for _, field := range inverterFields {
-		// The supported MIN has one AC phase and two PV inputs. Select hardware
-		// channels, not nonzero values: a grid outage must retain a real zero.
-		switch field.quantity {
-		case v1.InverterQuantity_GRID_VOLTAGE_VOLTS, v1.InverterQuantity_GRID_CURRENT_AMPERES, v1.InverterQuantity_PHASE_APPARENT_POWER_VA:
-			if field.channel != "1" {
-				continue
-			}
-		case v1.InverterQuantity_STRING_VOLTAGE_VOLTS, v1.InverterQuantity_STRING_CURRENT_AMPERES, v1.InverterQuantity_STRING_POWER_WATTS, v1.InverterQuantity_STRING_TODAY_ENERGY_KWH, v1.InverterQuantity_STRING_TOTAL_ENERGY_KWH:
-			if field.channel != "1" && field.channel != "2" {
-				continue
-			}
-		case v1.InverterQuantity_TEMPERATURE_CELSIUS:
-			// This MIN's populated channels are 1, 2 and 5. Channels 3/4 are placeholders.
-			if field.channel == "3" || field.channel == "4" {
-				continue
-			}
-		default:
-			// All other quantities have no per-channel hardware filter.
-		}
-		if value, ok := parseFloatOK(row[field.source]); ok {
-			result.Measurements = append(result.Measurements, &v1.InverterMeasurement{Quantity: field.quantity, Channel: field.channel, Value: value})
+		if value, ok := parseNumber(row[field.source]); ok {
+			telemetry.Measurements = append(telemetry.Measurements, &v1.InverterMeasurement{Quantity: field.quantity, Channel: field.channel, Value: value})
 		}
 	}
-	return result, nil
-}
-
-func inverterDescriptors() map[v1.InverterQuantity]*prometheus.Desc {
-	result := make(map[v1.InverterQuantity]*prometheus.Desc)
-	for quantity, metric := range inverterMetrics {
-		result[quantity] = prometheus.NewDesc(metric.name, metric.help, []string{"plant_id", "plant_name", "serial", "channel"}, nil)
-	}
-	return result
-}
-
-func collectInverter(telemetry *v1.InverterTelemetry, plantID, plantName string, descriptors map[v1.InverterQuantity]*prometheus.Desc, ch chan<- prometheus.Metric) {
-	if telemetry == nil {
-		return
-	}
-	at, err := time.Parse(time.RFC3339, telemetry.ObservedAt)
-	if err != nil || time.Since(at) > 15*time.Minute {
-		return
-	}
-	for _, reading := range telemetry.Measurements {
-		metric := prometheus.MustNewConstMetric(descriptors[reading.Quantity], prometheus.GaugeValue, reading.Value, plantID, plantName, telemetry.Serial, reading.Channel)
-		ch <- prometheus.NewMetricWithTimestamp(at, metric)
-	}
+	return inverterReading{telemetry: telemetry, readAt: at}, nil
 }

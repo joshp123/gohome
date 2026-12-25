@@ -23,10 +23,10 @@ message GetPlantStatusRequest {
 message PlantStatus {
   Plant plant = 1;
   optional double current_power_watts = 2; // Absent when the device reading is over 15 minutes old.
-  double today_energy_kwh = 3;
-  double monthly_energy_kwh = 4;
-  double yearly_energy_kwh = 5;
-  double total_energy_kwh = 6;
+  optional double today_energy_kwh = 3;
+  optional double monthly_energy_kwh = 4;
+  optional double yearly_energy_kwh = 5;
+  optional double total_energy_kwh = 6;
   string last_update_time = 7;
   string timezone = 8;
   InverterTelemetry inverter = 9;

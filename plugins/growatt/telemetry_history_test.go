@@ -16,6 +16,9 @@ func TestInverterHistoryUsesSourceTime(t *testing.T) {
 	if count != 2 || !strings.Contains(output.String(), `gohome_growatt_inverter_grid_voltage_volts{plant_id="42",plant_name="Solar",serial="INVERTER",channel="1"} 230.5 1794049200000`) {
 		t.Fatal(output.String())
 	}
+	if _, err := WriteInverterHistory(&output, payload, Plant{ID: 42}, "INVERTER", "Europe/Amsterdm"); err == nil {
+		t.Fatal("accepted a mistyped timezone")
+	}
 	for _, payload := range []string{`{"code":20,"message":"DATE_WITHIN_3_MONTHS"}`, `{"code":0,"data":{"haveNext":true}}`, `{"code":0,"data":{"datas":[{"vac1":230.5}]}}`} {
 		output.Reset()
 		if _, err := WriteInverterHistory(&output, []byte(payload), Plant{ID: 42}, "INVERTER", "GMT+1"); err == nil {

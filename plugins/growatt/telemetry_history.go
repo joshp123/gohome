@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"time"
 )
 
 // WriteInverterHistory converts a captured queryHistoricalData response to
@@ -30,17 +29,13 @@ func WriteInverterHistory(w io.Writer, payload []byte, plant Plant, serial, time
 		return 0, fmt.Errorf("incomplete inverter history response")
 	}
 	count := 0
-	for _, row := range response.Data.Rows {
-		telemetry, err := decodeInverterTelemetry(row, serial, timezone)
+	for _, fields := range response.Data.Rows {
+		row, err := decodeInverterReading(fields, serial, timezone)
 		if err != nil {
 			return count, err
 		}
-		at, err := time.Parse(time.RFC3339, telemetry.ObservedAt)
-		if err != nil {
-			return count, err
-		}
-		for _, reading := range telemetry.Measurements {
-			_, err = fmt.Fprintf(w, "%s{plant_id=%q,plant_name=%q,serial=%q,channel=%q} %s %d\n", inverterMetrics[reading.Quantity].name, strconv.FormatInt(plant.ID, 10), plant.Name, serial, reading.Channel, strconv.FormatFloat(reading.Value, 'g', -1, 64), at.UnixMilli())
+		for _, reading := range row.telemetry.Measurements {
+			_, err = fmt.Fprintf(w, "%s{plant_id=%q,plant_name=%q,serial=%q,channel=%q} %s %d\n", inverterMetrics[reading.Quantity].name, strconv.FormatInt(plant.ID, 10), plant.Name, serial, reading.Channel, strconv.FormatFloat(reading.Value, 'g', -1, 64), row.readAt.UnixMilli())
 			if err != nil {
 				return count, err
 			}

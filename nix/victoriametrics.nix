@@ -12,9 +12,6 @@ let
   # month at the period's start, Roborock's run records at the run's end, P1's power-failure event log
   # at each outage's restore time, and UniFi's settled 5-minute per-device WAN traffic buckets at bucket close.
   # Live gauges without explicit timestamps still use scrape time.
-  # Growatt also stamps its readings, with the inverter's report time, but leaves them as scraped: those
-  # readings are 3 to 14 minutes old when scraped, older than the lookback of an instant query, so tiles such
-  # as Home's Solar would go blank. Readings from the inverter's own time come from the history backfill.
   honourTimestamps = [ "daikin" "roborock" "p1_homewizard" "unifi" ];
 
   # Per-source scrape intervals: keep fast local/live telemetry at 15s, moderate local/bridge sources at 30s,

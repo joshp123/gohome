@@ -39,54 +39,47 @@ Token format (file contents):
 <token>
 ```
 
-## Historical data integrity
+## Inverter readings
 
-Written by AI on 2026.11.06 by model gpt-6-astra.
+Written by AI on 2026.11.08 by model gpt-6-astra. Revised on 2026.12.25 by model claude opus 5.6.
 
-
-
-## Inverter API audit
-
-Written by AI on 2026.11.08 by model gpt-6-astra.
-
-The supported device is a MIN (OpenAPI type 7), with one populated AC phase,
+The supported device is a MIN (OpenAPI type 7), one per plant, with one AC phase,
 two PV inputs and temperature channels 1, 2 and 5. `queryLastData` returns
 all these readings in one response. `GetPlantStatus.inverter` exposes them
 through typed `InverterQuantity` values with channel and source timestamp.
-The same response supplies the metrics; no additional polling is required.
-Missing, null and non-finite fields are absent. Electrical measurements expire
-after 15 minutes and disappear after a failed read. Every exported inverter
-sample carries the device's timestamp, interpreted using the plant timezone.
+The same response supplies the metrics.
+Missing, null and non-finite fields are absent. Power and inverter readings expire
+after 15 minutes and disappear after a failed read.
 
 ### Calls and throttling
 
-Normal polling makes three requests about every five minutes: `plant/data`,
-`device/list`, and `v4/new-api/queryLastData`; plant discovery adds one request
-at startup. It fetches at the first scrape at least 4 m 50 s after the last
-fetch, never further apart than the inverter's five-minute reports, so no
-report is skipped. This is about 37 requests/hour, unchanged by telemetry
-collection. RPC requests are additional calls: do not use them as another poller.
+Polling makes three requests about every five minutes: `plant/data`,
+`device/list`, and `v4/new-api/queryLastData`, about 37 an hour. The list of
+plants is read once at startup. The plugin fetches at the first scrape at least
+4 m 50 s after the last fetch, no further apart than the inverter's
+five-minute reports, so no report is skipped. Each `GetPlantStatus` call makes
+the same three requests again: do not use it as another poller.
 `error_frequently_access` (10012) means stop, not retry in a tight loop. The
-client returns errors immediately. The legacy energy backfill stops on an error
-and spaces daily chunks at least five minutes apart by default. Never run it
+client returns errors immediately. `gohome backfill growatt` stops on an error
+and spaces its requests five minutes apart by default. Never run it
 alongside another history job or shorten that delay without proving the budget.
 
 ### Coverage
 
-| What the API gives | Exported before | Exported now | Left out and why |
-|---|---|---|---|
-| Plant energy and inverter output power | Plant power and daily/monthly/yearly/lifetime energy | Same plus separately timestamped inverter AC energy | No computed efficiency or household consumption; derive in Grafana |
-| AC voltage, current, apparent power, frequency, power factor | No | Populated phase and frequency/power factor | Unpopulated phases are API placeholders |
-| PV voltage, current, power and energy | No | Both populated strings, total PV power and energy | Unpopulated PV inputs are placeholders |
-| Temperatures | No | Channels 1, 2, 5 | Channels 3/4 are unpopulated; physical sensor locations unproven |
-| DC bus voltage | No | Positive bus | Negative bus, DC and line-to-line aliases are unpopulated or redundant on this device |
-| Fault words, warning/fault codes, operating status, derating, dry contact | No | Raw codes, including zero | Text says Unknown even when codes are zero; do not turn it into a fault |
-| Output percentage, output limit, operating time, connection countdown, leakage current, insulation | No | Raw registers, explicit raw suffix where units/sentinels are unverified | No guessed scaling, fault thresholds or interpretation of 65530 insulation sentinel |
-| Battery, EPS, load/export meter and external-inverter fields | No | No | No battery or meter fields are populated unless attached; response contains placeholders (including a spurious nonzero battery total) |
-| Device detail and settings | No | No | Read-only probe succeeded. Hardware metadata and configuration, not new measured telemetry. Settings include voltage/frequency limits; these are not voltage readings. No extra periodic endpoint added |
-| One-day inverter history | No | Offline conversion/import tool using the same decoder | API rejects dates outside three months (`DATE_WITHIN_3_MONTHS`); older surge hours cannot be recovered here |
-| Plant daily/monthly/yearly energy history | Separate imported energy series | Existing importer retained | Full catch-up needs a bounded, paced run; not started concurrently with production |
-| Serial/logger, calendar, debug, UI, transport and duplicate timestamp fields | No | Serial identifies inverter; source time retained | No unbounded debug labels, server-local calendar interpretation or UI metadata |
+| What the API gives | Exported | Left out and why |
+|---|---|---|
+| Plant energy and inverter output power | Plant power, daily/monthly/yearly/lifetime energy, inverter AC energy | Efficiency and household consumption: derive them in Grafana |
+| AC voltage, current, apparent power, frequency, power factor | Phase 1, frequency and power factor | Phases 2 and 3 are API placeholders |
+| PV voltage, current, power and energy | Strings 1 and 2, total PV power and energy | Strings 3 and 4 are placeholders |
+| Temperatures | Channels 1, 2, 5 | Channels 3 and 4 are placeholders. Where the sensors sit is unproven |
+| DC bus voltage | Positive bus | Negative bus, DC and line-to-line aliases are empty or redundant |
+| Fault words, warning/fault codes, operating status, derating, dry contact | Raw codes, including zero | The text says Unknown even when codes are zero; do not turn it into a fault |
+| Output percentage, output limit, operating time, connection countdown, leakage current, insulation | Raw registers, with a raw suffix where units are unverified | No guessed scaling, fault thresholds or meaning for the insulation value 65530 |
+| Battery, EPS, load/export meter and external-inverter fields | No | Placeholders unless such hardware is attached, some of them not zero |
+| Device detail and settings | No | Hardware metadata and configuration. Voltage and frequency there are limits, not readings |
+| One-day inverter history | Converter and paced import job, below | The API refuses dates more than three months back (`DATE_WITHIN_3_MONTHS`) |
+| Plant daily/monthly/yearly energy history | `gohome backfill growatt`, into `gohome_growatt_energy_kwh` | |
+| Serial/logger, calendar, debug, UI and transport fields | Serial identifies the inverter | No unbounded labels |
 
 ### Metric contract
 
@@ -127,21 +120,12 @@ because they are vendor snapshots and may reset.
 - `fault_word`: Raw system fault bitmask.
 - `diagnostic_code`: Raw vendor diagnostic code.
 
+### History
 
-### Evidence and history procedure
-
-Live read-only probes of device list, latest data and device detail succeeded.
-A captured, identity-redacted latest response is in `testdata/min.json`.
-It reports grid voltage, frequency, PV input voltages and temperatures.
-`TestCapturedMINResponse` runs that response through the
-real collector and checks source timestamps, missing values, stale readings,
-failed reads and exclusion of unpopulated hardware.
-
-The historical endpoint returns one day of readings per request.
-It rejects dates outside its three-month window.
-A longer backfill needs a scheduled, bounded run at no more than one history
-request per five minutes, stopping on the first rate-limit response. No
-background job is left running. Confirm the provider's per-endpoint budget
+The historical endpoint returns one day of readings per request and
+rejects dates outside its three-month window.
+Fetch it at no more than one request per five minutes and stop at the first
+rate-limit response. Confirm the provider's per-endpoint budget
 before combining a long backfill with production polling.
 
 To convert an already captured response without contacting Growatt:
@@ -160,14 +144,9 @@ labels. Import only the generated inverter series and compare every stored
 sample's timestamp/value with the import file. Do not delete or rewrite other
 Growatt series. The converter rejects truncated/paginated responses.
 
-Post-deployment: check `/metrics/growatt` and `GetPlantStatus` during daylight
-for the typed inverter readings, timestamps and absence after failed/stale reads.
-No deployment is part of this branch.
-
 References: [maintained MIN client](https://github.com/indykoning/PyPi_GrowattServer/blob/master/growattServer/open_api_v1/devices/min.py),
 [v4 client and endpoint documentation](https://github.com/timohencken/GrowattPublicApiPy/blob/main/growatt_public_api/api_v4/api_v4.py),
 [Growatt historical endpoint](https://www.showdoc.com.cn/2540838290984246/11292916022305414).
-
 
 ### Paced retained-history job
 
@@ -180,7 +159,7 @@ converter and private output directory; `--help` lists them. No credentials or
 personal identifiers belong in the script or in git.
 
 The job allows one instance per output directory, saves each raw response,
-backs up the target series globally and per day, imports only matching inverter
+exports that day's stored samples before importing, imports only matching inverter
 series, and verifies every source timestamp/value against a database export.
 Pre-existing samples must remain unchanged. `state.json` records verified,
 empty and refused days; restarting the same command resumes from that state.
@@ -204,14 +183,12 @@ request oldest dates first. A separate supervisor should inspect `state.json`
 and the latest `events.jsonl` entries until status is `complete`; a stopped
 process is not a completed backfill.
 
-## Sample timestamps on the hub
+## When readings are stored
 
-Written by AI on 2026.11.08 by model claude opus 5.5.
+Written by AI on 2026.11.08 by model claude opus 5.5. Revised on 2026.12.25 by model claude opus 5.6.
 
-The collector stamps plant power and energy with the inverter's last report time and inverter telemetry with
-its observation time. The hub's scrape job for this source does not honour those timestamps
-(`nix/victoriametrics.nix`): VictoriaMetrics stores each reading at the scrape time. The inverter reports every
-five minutes and the cloud passes it on minutes later, so a reading is often more than 300 s old when scraped.
-An instant query looks back 300 s, so honoured readings would leave dashboard tiles and the
-history backfill's health check (`tools/backfill.py`) without a value for much of the day. Readings at
-the inverter's own times come from the history backfill instead.
+Readings are stored at the time of the scrape. `last_update_timestamp_seconds` and `GetPlantStatus` give the
+inverter's own time. The inverter reports every five minutes and the cloud passes it on minutes later, so a reading
+is often more than 300 s old when it arrives. An instant query looks back 300 s, so readings stored at the inverter's
+own time would leave dashboard tiles and the history backfill's health check without a value for much of the day.
+Readings at the inverter's own times come from the history backfill instead.

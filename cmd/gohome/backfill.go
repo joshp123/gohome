@@ -33,7 +33,7 @@ func backfillUsage() {
 	fmt.Println("gohome backfill <command> [args]")
 	fmt.Println("")
 	fmt.Println("Commands:")
-	fmt.Println("  growatt [--max-weeks N] [--stop-after-empty-weeks N] [--chunk-delay 25s] [--rate-limit-backoff 2m] [--config path] [--import-url url]")
+	fmt.Println("  growatt [--max-weeks N] [--stop-after-empty-weeks N] [--chunk-delay 5m] [--config path] [--import-url url]")
 	fmt.Println("  unifi [--config path] [--import-url url]")
 }
 
@@ -41,11 +41,13 @@ func growattBackfillCmd(args []string) {
 	flags := flag.NewFlagSet("growatt", flag.ExitOnError)
 	maxWeeks := flags.Int("max-weeks", 520, "Maximum weeks to request (backfill stops early after empty weeks)")
 	stopAfterEmptyWeeks := flags.Int("stop-after-empty-weeks", 6, "Stop after N consecutive empty weeks (0 disables)")
-	chunkDelay := flags.Duration("chunk-delay", 25*time.Second, "Delay between history chunk requests")
-	rateLimitBackoff := flags.Duration("rate-limit-backoff", 2*time.Minute, "Backoff duration on API rate limits")
+	chunkDelay := flags.Duration("chunk-delay", 5*time.Minute, "Delay between history chunk requests")
 	configPath := flags.String("config", config.DefaultPath, "Path to config.pbtxt")
 	importURL := flags.String("import-url", growatt.DefaultImportURL, "VictoriaMetrics import URL")
 	_ = flags.Parse(args)
+	if *maxWeeks < 1 || *stopAfterEmptyWeeks < 0 || *chunkDelay <= 0 {
+		fatal("backfill growatt", fmt.Errorf("--max-weeks must be at least 1, --stop-after-empty-weeks at least 0 and --chunk-delay more than 0"))
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
@@ -75,9 +77,8 @@ func growattBackfillCmd(args []string) {
 		StopAfterEmptyWeeks: *stopAfterEmptyWeeks,
 		ImportURL:           *importURL,
 		ChunkDelay:          *chunkDelay,
-		RateLimitBackoff:    *rateLimitBackoff,
 	}
-	if err := client.ImportEnergyHistoryWithOptions(ctx, plant, opts); err != nil {
+	if err := client.ImportEnergyHistory(ctx, plant, opts); err != nil {
 		fatal("backfill growatt", err)
 	}
 }

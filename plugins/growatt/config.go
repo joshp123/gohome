@@ -18,11 +18,9 @@ var regionEndpoints = map[string]string{
 	"china":                 "https://openapi-cn.growatt.com/",
 }
 
-// Config defines runtime configuration for the Growatt client.
 type Config struct {
 	TokenFile string
-	Region    string
-	PlantID   *int64
+	PlantID   int64
 	BaseURL   string
 }
 
@@ -44,19 +42,13 @@ func ConfigFromProto(cfg *growattv1.GrowattConfig) (Config, error) {
 		return Config{}, fmt.Errorf("unknown growatt region %q", region)
 	}
 
-	var plantID *int64
-	if cfg.PlantId != nil {
-		value := cfg.GetPlantId()
-		if value <= 0 {
-			return Config{}, fmt.Errorf("growatt plant_id must be positive")
-		}
-		plantID = &value
+	if cfg.PlantId != nil && cfg.GetPlantId() <= 0 {
+		return Config{}, fmt.Errorf("growatt plant_id must be positive")
 	}
 
 	return Config{
 		TokenFile: cfg.TokenFile,
-		Region:    region,
-		PlantID:   plantID,
+		PlantID:   cfg.GetPlantId(),
 		BaseURL:   baseURL,
 	}, nil
 }

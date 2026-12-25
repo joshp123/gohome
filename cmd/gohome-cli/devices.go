@@ -262,17 +262,14 @@ func growattCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer,
 		return render.ExitOK
 	}
 	s := resp.GetStatus()
-	pairs := []render.KeyValue{
-		{Key: "plant", Value: s.GetPlant().GetName()},
-		{Key: "today_kwh", Value: fmt.Sprintf("%.2f kWh", s.GetTodayEnergyKwh())},
-		{Key: "month_kwh", Value: fmt.Sprintf("%.1f kWh", s.GetMonthlyEnergyKwh())},
-		{Key: "year_kwh", Value: fmt.Sprintf("%.1f kWh", s.GetYearlyEnergyKwh())},
-		{Key: "total_kwh", Value: fmt.Sprintf("%.1f kWh", s.GetTotalEnergyKwh())},
-		{Key: "last_update", Value: s.GetLastUpdateTime()},
-	}
-	if s.CurrentPowerWatts != nil {
-		pairs = append([]render.KeyValue{{Key: "current_power_w", Value: fmt.Sprintf("%.0f W", s.GetCurrentPowerWatts())}}, pairs...)
-	}
+	var pairs []render.KeyValue
+	appendReading(&pairs, "current_power_w", "%.0f W", s.CurrentPowerWatts)
+	pairs = append(pairs, render.KeyValue{Key: "plant", Value: s.GetPlant().GetName()})
+	appendReading(&pairs, "today_kwh", "%.2f kWh", s.TodayEnergyKwh)
+	appendReading(&pairs, "month_kwh", "%.1f kWh", s.MonthlyEnergyKwh)
+	appendReading(&pairs, "year_kwh", "%.1f kWh", s.YearlyEnergyKwh)
+	appendReading(&pairs, "total_kwh", "%.1f kWh", s.TotalEnergyKwh)
+	pairs = append(pairs, render.KeyValue{Key: "last_update", Value: s.GetLastUpdateTime()})
 	_ = out.WriteKeyValues(pairs)
 	return render.ExitOK
 }
@@ -617,4 +614,11 @@ func lgtvCmd(ctx context.Context, conn *grpc.ClientConn, out render.Renderer, ar
 	}
 	_ = out.WriteKeyValues(pairs)
 	return render.ExitOK
+}
+
+// appendReading adds a line for a reading the device gave. A missing reading has no line.
+func appendReading[T float64 | int32 | int64 | uint32 | uint64](pairs *[]render.KeyValue, key, format string, value *T) {
+	if value != nil {
+		*pairs = append(*pairs, render.KeyValue{Key: key, Value: fmt.Sprintf(format, *value)})
+	}
 }

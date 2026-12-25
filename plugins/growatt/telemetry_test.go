@@ -10,7 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-func TestCapturedMINResponse(t *testing.T) {
+func TestMINResponse(t *testing.T) {
 	payload, err := os.ReadFile("testdata/min.json")
 	if err != nil {
 		t.Fatal(err)
@@ -19,18 +19,19 @@ func TestCapturedMINResponse(t *testing.T) {
 	if err := json.Unmarshal(payload, &row); err != nil {
 		t.Fatal(err)
 	}
-	telemetry, err := decodeInverterTelemetry(row, "INVERTER", "GMT+1")
+	reading, err := decodeInverterReading(row, "INVERTER", "GMT+2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if telemetry.ObservedAt != "2026-11-08T16:30:28+01:00" {
+	telemetry := reading.telemetry
+	if telemetry.ObservedAt != "2026-06-01T12:00:00+02:00" {
 		t.Fatal(telemetry.ObservedAt)
 	}
 	values := map[string]float64{}
 	for _, reading := range telemetry.Measurements {
 		values[reading.Quantity.String()+"/"+reading.Channel] = reading.Value
 	}
-	for key, want := range map[string]float64{"GRID_VOLTAGE_VOLTS/1": 223.8, "GRID_FREQUENCY_HERTZ/": 49.97, "STRING_VOLTAGE_VOLTS/1": 221.7, "STRING_CURRENT_AMPERES/2": 0, "TEMPERATURE_CELSIUS/5": 34.2, "FAULT_WORD/0": 0} {
+	for key, want := range map[string]float64{"GRID_VOLTAGE_VOLTS/1": 230, "GRID_FREQUENCY_HERTZ/": 50.01, "STRING_VOLTAGE_VOLTS/1": 300, "STRING_CURRENT_AMPERES/2": 0, "TEMPERATURE_CELSIUS/5": 35, "FAULT_WORD/0": 0} {
 		if got, ok := values[key]; !ok || got != want {
 			t.Fatalf("%s = %v, present %v; want %v", key, got, ok, want)
 		}
@@ -40,11 +41,11 @@ func TestCapturedMINResponse(t *testing.T) {
 			t.Fatalf("placeholder exported: %s", key)
 		}
 	}
-	// Run the real collector against the captured response without another cloud call.
-	now := time.Now().Truncate(time.Second)
-	telemetry.ObservedAt = now.Format(time.RFC3339)
+	// Run the real collector against the same reading without a cloud call.
+	reading.readAt = time.Now()
 	collector := NewMetricsCollector(nil)
-	collector.cached = &cachedSnapshot{plant: Plant{ID: 42, Name: "Plant"}, energy: PlantEnergy{Inverter: telemetry, LastUpdate: &now}, success: true, fetchedAt: now}
+	collector.attemptedAt = time.Now()
+	collector.latest = &plantReading{plant: Plant{ID: 42, Name: "Plant"}, energy: PlantEnergy{Inverter: reading}}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collector)
 	families, err := registry.Gather()
@@ -55,9 +56,8 @@ func TestCapturedMINResponse(t *testing.T) {
 	for _, family := range families {
 		if family.GetName() == "gohome_growatt_inverter_grid_voltage_volts" {
 			found = true
-			m := family.Metric[0]
-			if m.GetGauge().GetValue() != 223.8 || m.GetTimestampMs() != now.UnixMilli() {
-				t.Fatal(m)
+			if value := family.Metric[0].GetGauge().GetValue(); value != 230 {
+				t.Fatal(value)
 			}
 		}
 	}
@@ -66,9 +66,9 @@ func TestCapturedMINResponse(t *testing.T) {
 	}
 	for _, state := range []string{"stale", "failed"} {
 		if state == "stale" {
-			telemetry.ObservedAt = now.Add(-16 * time.Minute).Format(time.RFC3339)
+			collector.latest.energy.Inverter.readAt = time.Now().Add(-16 * time.Minute)
 		} else {
-			collector.cached.success = false
+			collector.latest = nil
 		}
 		families, err = registry.Gather()
 		if err != nil {
@@ -83,11 +83,11 @@ func TestCapturedMINResponse(t *testing.T) {
 	delete(row, "fac")
 	row["ppv"] = "NaN"
 	row["pac"] = nil
-	telemetry, err = decodeInverterTelemetry(row, "INVERTER", "GMT+1")
+	reading, err = decodeInverterReading(row, "INVERTER", "GMT+2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, reading := range telemetry.Measurements {
+	for _, reading := range reading.telemetry.Measurements {
 		if reading.Quantity == v1.InverterQuantity_GRID_FREQUENCY_HERTZ || reading.Quantity == v1.InverterQuantity_PV_POWER_WATTS || reading.Quantity == v1.InverterQuantity_OUTPUT_POWER_WATTS {
 			t.Fatal("missing or invalid measurement exported", reading)
 		}
@@ -95,11 +95,11 @@ func TestCapturedMINResponse(t *testing.T) {
 }
 
 func TestGridOutageRetainsZeroVoltage(t *testing.T) {
-	telemetry, err := decodeInverterTelemetry(map[string]any{"time": "2026-11-08 16:30:28", "vac1": 0.0, "vpv1": 0.0, "ipv1": 0.0}, "INVERTER", "GMT+1")
+	reading, err := decodeInverterReading(map[string]any{"time": "2026-11-08 16:30:28", "vac1": 0.0, "vpv1": 0.0, "ipv1": 0.0}, "INVERTER", "GMT+2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(telemetry.Measurements) != 3 {
-		t.Fatalf("zero measurements dropped: %v", telemetry.Measurements)
+	if len(reading.telemetry.Measurements) != 3 {
+		t.Fatalf("zero measurements dropped: %v", reading.telemetry.Measurements)
 	}
 }

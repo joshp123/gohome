@@ -11,20 +11,13 @@ import (
 	"time"
 )
 
-const (
-	DefaultImportURL             = "http://127.0.0.1:8428/vm/api/v1/import/prometheus"
-	defaultGrowattHistoryWeeks   = 52
-	defaultGrowattEmptyStopWeeks = 6
-	defaultGrowattChunkDelay     = 5 * time.Minute
-	defaultGrowattRateBackoff    = 2 * time.Minute
-)
+const DefaultImportURL = "http://127.0.0.1:8428/vm/api/v1/import/prometheus"
 
 type HistoryOptions struct {
 	MaxWeeks            int
-	StopAfterEmptyWeeks int
+	StopAfterEmptyWeeks int // 0 keeps going to MaxWeeks
 	ImportURL           string
 	ChunkDelay          time.Duration
-	RateLimitBackoff    time.Duration
 }
 
 // EnergyPoint represents a dated energy reading.
@@ -56,11 +49,15 @@ func (c *Client) EnergyHistory(ctx context.Context, plantID int64, start, end ti
 	for _, entry := range data.Energys {
 		ts, err := parseEnergyDate(unit, entry["date"])
 		if err != nil {
+			return nil, fmt.Errorf("energy history: %w", err)
+		}
+		energy, ok := parseNumber(entry["energy"])
+		if !ok {
 			continue
 		}
 		points = append(points, EnergyPoint{
 			Timestamp: ts,
-			EnergyKWh: parseFloat(entry["energy"]),
+			EnergyKWh: energy,
 			Period:    unit,
 		})
 	}
@@ -68,62 +65,24 @@ func (c *Client) EnergyHistory(ctx context.Context, plantID int64, start, end ti
 	return points, nil
 }
 
+// parseEnergyDate places a day, month or year at noon on its first day. Growatt sends a year as a number or as text.
 func parseEnergyDate(unit string, value any) (time.Time, error) {
-	switch unit {
-	case "day":
-		text, ok := value.(string)
-		if !ok {
-			return time.Time{}, fmt.Errorf("unexpected day date %T", value)
-		}
-		t, err := time.ParseInLocation("2006-01-02", text, time.Local)
-		if err != nil {
-			return time.Time{}, err
-		}
-		return time.Date(t.Year(), t.Month(), t.Day(), 12, 0, 0, 0, time.Local), nil
-	case "month":
-		text, ok := value.(string)
-		if !ok {
-			return time.Time{}, fmt.Errorf("unexpected month date %T", value)
-		}
-		t, err := time.ParseInLocation("2006-01", text, time.Local)
-		if err != nil {
-			return time.Time{}, err
-		}
-		return time.Date(t.Year(), t.Month(), 1, 12, 0, 0, 0, time.Local), nil
-	case "year":
-		switch v := value.(type) {
-		case float64:
-			year := int(v)
-			return time.Date(year, 1, 1, 12, 0, 0, 0, time.Local), nil
-		case int:
-			return time.Date(v, 1, 1, 12, 0, 0, 0, time.Local), nil
-		case int64:
-			return time.Date(int(v), 1, 1, 12, 0, 0, 0, time.Local), nil
-		case string:
-			year, err := strconv.Atoi(v)
-			if err != nil {
-				return time.Time{}, err
-			}
-			return time.Date(year, 1, 1, 12, 0, 0, 0, time.Local), nil
-		default:
-			return time.Time{}, fmt.Errorf("unexpected year date %T", value)
-		}
-	default:
-		return time.Time{}, fmt.Errorf("unknown unit %s", unit)
+	layout := map[string]string{"day": "2006-01-02", "month": "2006-01", "year": "2006"}[unit]
+	text, ok := value.(string)
+	if year, isNumber := value.(float64); isNumber && unit == "year" {
+		text, ok = strconv.Itoa(int(year)), true
 	}
+	if !ok {
+		return time.Time{}, fmt.Errorf("unexpected %s date %v", unit, value)
+	}
+	date, err := time.ParseInLocation(layout, text, time.Local)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Date(date.Year(), date.Month(), date.Day(), 12, 0, 0, 0, time.Local), nil
 }
 
-func (c *Client) ImportEnergyHistory(ctx context.Context, plant Plant) error {
-	return c.ImportEnergyHistoryWithOptions(ctx, plant, HistoryOptions{
-		MaxWeeks:            defaultGrowattHistoryWeeks,
-		StopAfterEmptyWeeks: defaultGrowattEmptyStopWeeks,
-		ImportURL:           DefaultImportURL,
-	})
-}
-
-func (c *Client) ImportEnergyHistoryWithOptions(ctx context.Context, plant Plant, opts HistoryOptions) error {
-	opts = normalizeHistoryOptions(opts)
-
+func (c *Client) ImportEnergyHistory(ctx context.Context, plant Plant, opts HistoryOptions) error {
 	now := time.Now()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 
@@ -203,10 +162,6 @@ func escapeLabelValue(value string) string {
 }
 
 func (c *Client) dailyHistoryChunks(ctx context.Context, plantID int64, end time.Time, opts HistoryOptions) ([]EnergyPoint, error) {
-	if opts.MaxWeeks <= 0 {
-		return nil, nil
-	}
-
 	points := make([]EnergyPoint, 0, opts.MaxWeeks*7)
 	seen := make(map[int64]struct{}, opts.MaxWeeks*7)
 	emptyWeeks := 0
@@ -237,32 +192,11 @@ func (c *Client) dailyHistoryChunks(ctx context.Context, plantID int64, end time
 			points = append(points, point)
 		}
 		if i < opts.MaxWeeks-1 {
-			if err := sleepWithContext(ctx, opts.ChunkDelay); err != nil {
-				return points, err
-			}
+			time.Sleep(opts.ChunkDelay)
 		}
 	}
 
 	return points, nil
-}
-
-func normalizeHistoryOptions(opts HistoryOptions) HistoryOptions {
-	if opts.MaxWeeks <= 0 {
-		opts.MaxWeeks = defaultGrowattHistoryWeeks
-	}
-	if opts.StopAfterEmptyWeeks < 0 {
-		opts.StopAfterEmptyWeeks = defaultGrowattEmptyStopWeeks
-	}
-	if strings.TrimSpace(opts.ImportURL) == "" {
-		opts.ImportURL = DefaultImportURL
-	}
-	if opts.ChunkDelay <= 0 {
-		opts.ChunkDelay = defaultGrowattChunkDelay
-	}
-	if opts.RateLimitBackoff <= 0 {
-		opts.RateLimitBackoff = defaultGrowattRateBackoff
-	}
-	return opts
 }
 
 func aggregateWeekly(points []EnergyPoint) []EnergyPoint {

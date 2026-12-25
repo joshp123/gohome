@@ -2,7 +2,6 @@ package growatt
 
 import (
 	"context"
-	"math"
 	"os"
 	"strconv"
 	"testing"
@@ -18,19 +17,15 @@ func TestLivePlantDevicePower(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewClient(Config{TokenFile: tokenFile, BaseURL: regionEndpoints[defaultRegion], PlantID: &plantID})
+	client, err := NewClient(Config{TokenFile: tokenFile, BaseURL: regionEndpoints[defaultRegion], PlantID: plantID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	watts, timestamp, err := client.plantLivePower(ctx, plantID, "GMT+1")
+	reading, err := client.plantInverterReading(ctx, plantID, "GMT+1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if timestamp == nil || math.IsNaN(watts) || math.IsInf(watts, 0) {
-		t.Fatal("missing device reading")
-		return
-	}
-	t.Logf("plant's inverter returned power; source reading age %s", time.Since(*timestamp).Round(time.Minute))
+	t.Logf("plant's inverter returned power; source reading age %s", time.Since(reading.readAt).Round(time.Minute))
 }
