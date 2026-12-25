@@ -37,7 +37,8 @@ gohome-cli tado set <zone> 20
 Canonical config file: `/etc/gohome/config.pbtxt` (textproto).
 
 Fields:
-- `tado.bootstrap_file` (required; JSON with client_id/client_secret, optional refresh_token)
+- `tado.bootstrap_file` (required; JSON with client_id/client_secret, optional refresh_token). Tado's public client is
+  `1bb50063-6b0c-4d11-bd99-387f4a91cc46`, with an empty client_secret
 - `tado.home_id` (optional override; auto-discovered if omitted)
 - `oauth.blob_endpoint` (required)
 - `oauth.blob_bucket` (required)

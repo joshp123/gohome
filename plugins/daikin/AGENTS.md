@@ -36,7 +36,8 @@ Fields:
 - `oauth.blob_region` (optional)
 
 Auth flow:
-- Auth-code flow via `gohome oauth auth-code --provider daikin --redirect-url <url>`
+- Auth-code flow via `gohome oauth auth-code --provider daikin --redirect-url http://127.0.0.1:8765/callback`.
+  The redirect URL must be registered on the app in Daikin's developer portal
 
 State file (written by runner): `/var/lib/gohome/daikin-credentials.json`
 ```json
