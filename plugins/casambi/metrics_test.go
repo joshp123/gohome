@@ -260,7 +260,7 @@ func TestLiveBridge(t *testing.T) {
 	t.Logf("registry status %s", pluginStatus(t, plugins))
 }
 
-func pluginStatus(t *testing.T, plugins []core.Plugin) string {
+func pluginStatus(t *testing.T, plugins []*core.ObservedPlugin) string {
 	t.Helper()
 	response, err := core.NewRegistryService(plugins).ListPlugins(context.Background(), &registryv1.ListPluginsRequest{})
 	if err != nil {

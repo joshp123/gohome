@@ -11,7 +11,7 @@ It is designed for a single operator running NixOS. Configuration lives in Nix, 
 The `gohome` daemon is a single Go binary compiled with only the plugins enabled in Nix. At startup it reads `/etc/gohome/config.pbtxt` (rendered by the NixOS module) and serves two interfaces:
 
 - HTTP (default port `8080`): `/health`, `/metrics` (aggregate), `/metrics/core`, isolated per-plugin endpoints at `/metrics/<plugin_id>`, and optional plugin HTTP routes (such as Hikvision camera snapshots and Roborock map PNGs).
-- gRPC with reflection (default port `9000`): the core `gohome.registry.v1.Registry` service (`ListPlugins`, `DescribePlugin`, `WatchPlugins`) plus each enabled plugin's typed protobuf service.
+- gRPC with reflection (default port `9000`): the core `gohome.registry.v1.Registry` service (`ListPlugins`, `DescribePlugin`) plus each enabled plugin's typed protobuf service.
 
 Every plugin implements the compile-time `core.Plugin` contract (`internal/core/plugin.go`), including an embedded `AGENTS.md` served through `Registry/DescribePlugin` and collection-based health reporting (`HEALTHY`, `DEGRADED`, `ERROR` with `last_success` timestamps).
 

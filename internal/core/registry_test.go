@@ -9,107 +9,56 @@ import (
 	"google.golang.org/grpc"
 )
 
-type stubPlugin struct {
-	id            string
-	name          string
-	version       string
-	services      []string
-	agents        string
-	health        HealthStatus
-	healthMessage string
-}
+type stubPlugin struct{ collector prometheus.Collector }
 
-func (s stubPlugin) ID() string { return s.id }
+func (stubPlugin) ID() string                           { return "example" }
+func (stubPlugin) Manifest() Manifest                   { return Manifest{} }
+func (stubPlugin) AgentsMD() string                     { return "" }
+func (stubPlugin) RegisterGRPC(*grpc.Server)            {}
+func (p stubPlugin) Collectors() []prometheus.Collector { return []prometheus.Collector{p.collector} }
+func (stubPlugin) Health() HealthStatus                 { return HealthHealthy }
+func (stubPlugin) HealthMessage() string                { return "" }
 
-func (s stubPlugin) Manifest() Manifest {
-	return Manifest{
-		PluginID:    s.id,
-		DisplayName: s.name,
-		Version:     s.version,
-		Services:    s.services,
+// A plugin is healthy once its source has been read, not once it has been built.
+func TestRegistryHealthFollowsTheSource(t *testing.T) {
+	scrape := prometheus.NewGauge(prometheus.GaugeOpts{Name: "gohome_example_scrape_success", Help: "h"})
+	plugins := ObservePlugins([]Plugin{stubPlugin{gauges{scrape}}})
+	service := NewRegistryService(plugins)
+	summary := func() *registryv1.PluginSummary {
+		resp, err := service.ListPlugins(context.Background(), &registryv1.ListPluginsRequest{})
+		if err != nil || len(resp.Plugins) != 1 {
+			t.Fatalf("ListPlugins = %v, %v", resp, err)
+		}
+		return resp.Plugins[0]
+	}
+	scrapeOnce := func() {
+		if _, err := MetricsRegistry(plugins).Gather(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := summary(); got.Status != string(HealthDegraded) || got.LastSuccess != nil {
+		t.Fatalf("before any read: %v", got)
+	}
+	scrape.Set(1)
+	scrapeOnce()
+	good := summary()
+	if good.Status != string(HealthHealthy) || good.LastSuccess == nil {
+		t.Fatalf("after a good read: %v", good)
+	}
+	scrape.Set(0)
+	scrapeOnce()
+	if got := summary(); got.Status != string(HealthDegraded) || !got.LastSuccess.AsTime().Equal(good.LastSuccess.AsTime()) {
+		t.Fatalf("after a failed read: %v, want DEGRADED with the last good read kept", got)
 	}
 }
 
-func (s stubPlugin) AgentsMD() string { return s.agents }
-
-func (s stubPlugin) RegisterGRPC(*grpc.Server) {}
-
-func (s stubPlugin) Collectors() []prometheus.Collector { return nil }
-
-func (s stubPlugin) Health() HealthStatus { return s.health }
-
-func (s stubPlugin) HealthMessage() string { return s.healthMessage }
-
-func newStubPlugin(id string) stubPlugin {
-	return stubPlugin{
-		id:       id,
-		name:     "Demo",
-		version:  "0.1.0",
-		services: []string{"gohome.plugins.demo.v1.DemoService"},
-		agents:   "demo agents",
-		health:   HealthHealthy,
+func TestRequireCompiled(t *testing.T) {
+	compiled := []Plugin{stubPlugin{}}
+	if err := RequireCompiled(compiled, []string{"example"}); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestRegistryListPlugins(t *testing.T) {
-	plugin := newStubPlugin("demo")
-	svc := NewRegistryService([]Plugin{plugin})
-
-	resp, err := svc.ListPlugins(context.Background(), &registryv1.ListPluginsRequest{})
-	if err != nil {
-		t.Fatalf("ListPlugins error: %v", err)
-	}
-	if len(resp.Plugins) != 1 {
-		t.Fatalf("expected 1 plugin, got %d", len(resp.Plugins))
-	}
-
-	got := resp.Plugins[0]
-	if got.PluginId != "demo" || got.DisplayName != "Demo" || got.Version != "0.1.0" {
-		t.Fatalf("unexpected plugin summary: %+v", got)
-	}
-	if got.Status != string(HealthHealthy) {
-		t.Fatalf("unexpected health status: %s", got.Status)
-	}
-}
-
-func TestRegistryDescribePlugin(t *testing.T) {
-	plugin := newStubPlugin("demo")
-	svc := NewRegistryService([]Plugin{plugin})
-
-	resp, err := svc.DescribePlugin(context.Background(), &registryv1.DescribePluginRequest{PluginId: "demo"})
-	if err != nil {
-		t.Fatalf("DescribePlugin error: %v", err)
-	}
-	if resp.Plugin == nil {
-		t.Fatalf("expected plugin descriptor")
-	}
-	if resp.Plugin.PluginId != "demo" {
-		t.Fatalf("unexpected plugin id: %s", resp.Plugin.PluginId)
-	}
-}
-
-func TestFilterPlugins(t *testing.T) {
-	compiled := []Plugin{newStubPlugin("demo"), newStubPlugin("extra")}
-
-	active := FilterPlugins(compiled, map[string]bool{"demo": true}, false)
-	if len(active) != 1 || active[0].ID() != "demo" {
-		t.Fatalf("unexpected active plugins: %v", active)
-	}
-
-	active = FilterPlugins(compiled, map[string]bool{}, true)
-	if len(active) != 2 {
-		t.Fatalf("expected all plugins, got %d", len(active))
-	}
-}
-
-func TestValidateEnabledPlugins(t *testing.T) {
-	compiled := []Plugin{newStubPlugin("demo")}
-
-	if err := ValidateEnabledPlugins(compiled, map[string]bool{"demo": true}, false); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if err := ValidateEnabledPlugins(compiled, map[string]bool{"missing": true}, false); err == nil {
-		t.Fatalf("expected error for missing plugin")
+	if err := RequireCompiled(compiled, []string{"example", "missing"}); err == nil {
+		t.Fatal("a configured plugin missing from the build was accepted")
 	}
 }

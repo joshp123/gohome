@@ -44,7 +44,6 @@ func (p Plugin) ID() string {
 
 func (p Plugin) Manifest() core.Manifest {
 	return core.Manifest{
-		PluginID:    "unifi",
 		DisplayName: "UniFi network",
 		Version:     "0.2.0",
 		Services:    []string{"gohome.plugins.unifi.v1.UniFiService"},

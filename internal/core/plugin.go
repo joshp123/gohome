@@ -16,9 +16,8 @@ const (
 	HealthError    HealthStatus = "ERROR"
 )
 
-// Manifest describes a plugin for discovery and registry metadata.
+// Manifest describes a plugin in the registry, beside its ID.
 type Manifest struct {
-	PluginID    string
 	DisplayName string
 	Version     string
 	Services    []string

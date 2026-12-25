@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	configv1 "github.com/joshp123/gohome/proto/gen/config/v1"
 )
@@ -17,14 +18,10 @@ const (
 	DefaultOAuthPrefix = "gohome/oauth"
 )
 
-// Load parses the textproto config file, applies defaults, and validates.
+// Load parses the textproto config file and applies defaults. Each plugin checks its own section,
+// so a bad one shows up as that plugin's ERROR and the others keep reading.
 func Load(path string) (*configv1.Config, error) {
-	var (
-		data []byte
-		err  error
-	)
-
-	data, err = os.ReadFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
@@ -34,10 +31,10 @@ func Load(path string) (*configv1.Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 
-	applyDefaults(cfg)
-	if err = Validate(cfg); err != nil {
-		return nil, err
+	if cfg.SchemaVersion != SchemaVersion {
+		return nil, fmt.Errorf("schema_version must be %d", SchemaVersion)
 	}
+	applyDefaults(cfg)
 	return cfg, nil
 }
 
@@ -60,138 +57,16 @@ func applyDefaults(cfg *configv1.Config) {
 	}
 }
 
-// Validate enforces required invariants beyond proto typing.
-func Validate(cfg *configv1.Config) error {
-	if cfg == nil {
-		return fmt.Errorf("config is required")
-	}
-	if cfg.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("schema_version must be %d", SchemaVersion)
-	}
-
-	if cfg.Core == nil {
-		return fmt.Errorf("core config is required")
-	}
-	if cfg.Core.GrpcAddr == "" {
-		return fmt.Errorf("core.grpc_addr is required")
-	}
-	if cfg.Core.HttpAddr == "" {
-		return fmt.Errorf("core.http_addr is required")
-	}
-
-	// Tado, Daikin and Weheat keep their rotating OAuth tokens in the blob store.
-	if cfg.Tado != nil || cfg.Daikin != nil || cfg.Weheat != nil {
-		if cfg.Oauth == nil {
-			return fmt.Errorf("oauth config is required")
+// ConfiguredPluginIDs lists the plugins that have a config section. Each section's field name is the plugin's ID.
+func ConfiguredPluginIDs(cfg *configv1.Config) []string {
+	var ids []string
+	cfg.ProtoReflect().Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		switch field.Name() {
+		case "schema_version", "core", "oauth":
+		default:
+			ids = append(ids, string(field.Name()))
 		}
-		if cfg.Oauth.BlobEndpoint == "" {
-			return fmt.Errorf("oauth.blob_endpoint is required")
-		}
-		if cfg.Oauth.BlobBucket == "" {
-			return fmt.Errorf("oauth.blob_bucket is required")
-		}
-		if cfg.Oauth.BlobAccessKeyFile == "" {
-			return fmt.Errorf("oauth.blob_access_key_file is required")
-		}
-		if cfg.Oauth.BlobSecretKeyFile == "" {
-			return fmt.Errorf("oauth.blob_secret_key_file is required")
-		}
-	}
-
-	if cfg.Tado != nil && cfg.Tado.BootstrapFile == "" {
-		return fmt.Errorf("tado.bootstrap_file is required")
-	}
-	if cfg.Daikin != nil && cfg.Daikin.BootstrapFile == "" {
-		return fmt.Errorf("daikin.bootstrap_file is required")
-	}
-	if cfg.Growatt != nil && cfg.Growatt.TokenFile == "" {
-		return fmt.Errorf("growatt.token_file is required")
-	}
-	if cfg.Roborock != nil && cfg.Roborock.BootstrapFile == "" {
-		return fmt.Errorf("roborock.bootstrap_file is required")
-	}
-	if cfg.Sonos != nil && cfg.Sonos.BaseUrl == "" {
-		return fmt.Errorf("sonos.base_url is required")
-	}
-	if cfg.Hikvision != nil && cfg.Hikvision.BaseUrl == "" {
-		return fmt.Errorf("hikvision.base_url is required")
-	}
-	if cfg.Hikvision != nil && cfg.Hikvision.CredentialsFile == "" {
-		return fmt.Errorf("hikvision.credentials_file is required")
-	}
-	if cfg.Casambi != nil && cfg.Casambi.BridgeAddress == "" {
-		return fmt.Errorf("casambi.bridge_address is required")
-	}
-	if cfg.Brother != nil && cfg.Brother.BaseUrl == "" {
-		return fmt.Errorf("brother.base_url is required")
-	}
-	if cfg.Unifi != nil && cfg.Unifi.BaseUrl == "" {
-		return fmt.Errorf("unifi.base_url is required")
-	}
-	if cfg.Unifi != nil && cfg.Unifi.ApiKeyFile == "" && cfg.Unifi.CredentialsFile == "" {
-		return fmt.Errorf("unifi.credentials_file or unifi.api_key_file is required")
-	}
-	if cfg.Lgtv != nil && cfg.Lgtv.Host == "" {
-		return fmt.Errorf("lgtv.host is required")
-	}
-	if cfg.Lgtv != nil && cfg.Lgtv.SshKeyFile == "" {
-		return fmt.Errorf("lgtv.ssh_key_file is required")
-	}
-	// weheat uses hardcoded public client credentials; no bootstrap file needed.
-
-	return nil
-}
-
-// EnabledPlugins maps enabled plugin IDs based on config presence.
-func EnabledPlugins(cfg *configv1.Config) map[string]bool {
-	enabled := make(map[string]bool)
-	if cfg == nil {
-		return enabled
-	}
-	if cfg.Tado != nil {
-		enabled["tado"] = true
-	}
-	if cfg.Daikin != nil {
-		enabled["daikin"] = true
-	}
-	if cfg.Growatt != nil {
-		enabled["growatt"] = true
-	}
-	if cfg.Roborock != nil {
-		enabled["roborock"] = true
-	}
-	if cfg.P1Homewizard != nil {
-		enabled["p1_homewizard"] = true
-	}
-	if cfg.Airgradient != nil {
-		enabled["airgradient"] = true
-	}
-	if cfg.Weheat != nil {
-		enabled["weheat"] = true
-	}
-	if cfg.Shelly != nil {
-		enabled["shelly"] = true
-	}
-	if cfg.Hikvision != nil {
-		enabled["hikvision"] = true
-	}
-	if cfg.Sonos != nil {
-		enabled["sonos"] = true
-	}
-	if cfg.Casambi != nil {
-		enabled["casambi"] = true
-	}
-	if cfg.Brother != nil {
-		enabled["brother"] = true
-	}
-	if cfg.Unifi != nil {
-		enabled["unifi"] = true
-	}
-	if cfg.Lgtv != nil {
-		enabled["lgtv"] = true
-	}
-	if cfg.Internet != nil {
-		enabled["internet"] = true
-	}
-	return enabled
+		return true
+	})
+	return ids
 }

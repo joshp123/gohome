@@ -40,7 +40,6 @@ func (p Plugin) ID() string {
 
 func (p Plugin) Manifest() core.Manifest {
 	return core.Manifest{
-		PluginID:    "internet",
 		DisplayName: "Internet and gateway prober",
 		Version:     "0.1.0",
 		Services:    []string{"gohome.plugins.internet.v1.InternetService"},

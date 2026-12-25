@@ -23,8 +23,6 @@ import "proto/plugins/internet.proto";
 message CoreConfig {
   string grpc_addr = 1;
   string http_addr = 2;
-  reserved 3;
-  reserved "dashboard_dir";
 }
 
 message OAuthConfig {
@@ -47,8 +45,6 @@ message Config {
   gohome.plugins.p1_homewizard.v1.P1HomewizardConfig p1_homewizard = 14;
   gohome.plugins.airgradient.v1.AirgradientConfig airgradient = 15;
   gohome.plugins.weheat.v1.WeheatConfig weheat = 16;
-  reserved 17;
-  reserved "home";
   gohome.plugins.shelly.v1.ShellyConfig shelly = 18;
   gohome.plugins.hikvision.v1.HikvisionConfig hikvision = 19;
   gohome.plugins.sonos.v1.SonosConfig sonos = 20;

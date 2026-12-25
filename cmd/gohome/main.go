@@ -9,10 +9,11 @@ import (
 	"github.com/joshp123/gohome/internal/config"
 	"github.com/joshp123/gohome/internal/core"
 	"github.com/joshp123/gohome/internal/plugins"
-	"github.com/joshp123/gohome/internal/router"
 	"github.com/joshp123/gohome/internal/server"
 
+	registryv1 "github.com/joshp123/gohome/proto/gen/registry/v1"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 var (
@@ -43,25 +44,20 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
-	compiledPlugins := plugins.Compiled(cfg)
-
-	if err := core.ValidatePlugins(compiledPlugins); err != nil {
-		log.Fatalf("plugin validation: %v", err)
+	configuredPlugins := plugins.Compiled(cfg)
+	if err := core.RequireCompiled(configuredPlugins, config.ConfiguredPluginIDs(cfg)); err != nil {
+		log.Fatalf("plugins: %v", err)
 	}
-
-	enabled := config.EnabledPlugins(cfg)
-	if err := core.ValidateEnabledPlugins(compiledPlugins, enabled, false); err != nil {
-		log.Fatalf("plugin enablement: %v", err)
-	}
-
-	activePlugins := core.ObservePlugins(core.FilterPlugins(compiledPlugins, enabled, false))
+	activePlugins := core.ObservePlugins(configuredPlugins)
 
 	grpcServer, err := server.NewGRPCServer(cfg.Core.GrpcAddr)
 	if err != nil {
 		log.Fatalf("grpc listen: %v", err)
 	}
-
-	router.RegisterPlugins(grpcServer.Server, activePlugins)
+	registryv1.RegisterRegistryServer(grpcServer.Server, core.NewRegistryService(activePlugins))
+	for _, plugin := range activePlugins {
+		plugin.RegisterGRPC(grpcServer.Server)
+	}
 
 	metricsRegistry := core.MetricsRegistry(activePlugins)
 	buildInfo := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -77,26 +73,20 @@ func main() {
 	coreMetrics.MustRegister(buildInfo)
 
 	httpMux := http.NewServeMux()
-	httpMux.HandleFunc("/health", server.HealthHandler)
-	httpMux.Handle("/metrics", server.MetricsHandler(metricsRegistry))
-	httpMux.Handle("/metrics/core", server.MetricsHandler(coreMetrics))
+	httpMux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	httpMux.Handle("/metrics", metricsHandler(metricsRegistry))
+	httpMux.Handle("/metrics/core", metricsHandler(coreMetrics))
 	for _, plugin := range activePlugins {
 		registry := prometheus.NewRegistry()
 		for _, collector := range plugin.Collectors() {
 			registry.MustRegister(collector)
 		}
-		httpMux.Handle("/metrics/"+plugin.ID(), server.MetricsHandler(registry))
+		httpMux.Handle("/metrics/"+plugin.ID(), metricsHandler(registry))
+		plugin.RegisterHTTP(httpMux)
 	}
-	for _, plugin := range activePlugins {
-		if registrant, ok := plugin.(core.HTTPRegistrant); ok {
-			registrant.RegisterHTTP(httpMux)
-		}
-	}
-
-	httpServer := server.NewHTTPServer(cfg.Core.HttpAddr, httpMux)
 
 	go func() {
-		if err := httpServer.ListenAndServe(); err != nil {
+		if err := http.ListenAndServe(cfg.Core.HttpAddr, httpMux); err != nil {
 			log.Fatalf("http serve: %v", err)
 		}
 	}()
@@ -104,4 +94,8 @@ func main() {
 	if err := grpcServer.Serve(); err != nil {
 		log.Fatalf("grpc serve: %v", err)
 	}
+}
+
+func metricsHandler(registry *prometheus.Registry) http.Handler {
+	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 }

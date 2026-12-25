@@ -9,6 +9,8 @@ buf lint
 
 echo "lint: go (golangci-lint)"
 golangci-lint config verify --config "$root/.golangci.yml"
-golangci-lint run --config "$root/.golangci.yml" ./...
+# internal/plugins/<name>.go compiles only with its plugin's build tag.
+tags=$(cd internal/plugins && ls | sed -n '/^registry\.go$/d; s/^\(.*\)\.go$/gohome_plugin_\1/p' | paste -sd,)
+golangci-lint run --config "$root/.golangci.yml" --build-tags "$tags" ./...
 
 echo "check-lint: ok"

@@ -44,7 +44,6 @@ func (p Plugin) ID() string {
 
 func (p Plugin) Manifest() core.Manifest {
 	return core.Manifest{
-		PluginID:    "growatt",
 		DisplayName: "Growatt",
 		Version:     "0.1.0",
 		Services:    []string{"gohome.plugins.growatt.v1.GrowattService"},

@@ -10,12 +10,14 @@ import (
 	dto "github.com/prometheus/client_model/go"
 )
 
+// The slowest sources are scraped once a minute.
+const collectionOverdueAfter = 3 * time.Minute
+
 // ObservePlugins retains one set of collectors for both metrics and registry health.
-// Health uses the collectors' scrape-success and last-success metrics, not construction.
-func ObservePlugins(plugins []Plugin) []Plugin {
-	result := make([]Plugin, 0, len(plugins))
+func ObservePlugins(plugins []Plugin) []*ObservedPlugin {
+	result := make([]*ObservedPlugin, 0, len(plugins))
 	for _, p := range plugins {
-		observed := &observedPlugin{Plugin: p}
+		observed := &ObservedPlugin{Plugin: p}
 		for _, c := range p.Collectors() {
 			observed.collectors = append(observed.collectors, &observedCollector{Collector: c})
 		}
@@ -24,24 +26,25 @@ func ObservePlugins(plugins []Plugin) []Plugin {
 	return result
 }
 
-type observedPlugin struct {
+// ObservedPlugin takes its health from its collectors' scrape-success and last-success metrics.
+type ObservedPlugin struct {
 	Plugin
 	collectors []*observedCollector
 }
 
-func (p *observedPlugin) Collectors() []prometheus.Collector {
+func (p *ObservedPlugin) Collectors() []prometheus.Collector {
 	result := make([]prometheus.Collector, len(p.collectors))
 	for i, c := range p.collectors {
 		result[i] = c
 	}
 	return result
 }
-func (p *observedPlugin) RegisterHTTP(mux *http.ServeMux) {
+func (p *ObservedPlugin) RegisterHTTP(mux *http.ServeMux) {
 	if registrant, ok := p.Plugin.(HTTPRegistrant); ok {
 		registrant.RegisterHTTP(mux)
 	}
 }
-func (p *observedPlugin) SourceHealth() (HealthStatus, string, time.Time) {
+func (p *ObservedPlugin) SourceHealth() (HealthStatus, string, time.Time) {
 	if p.Health() == HealthError {
 		return HealthError, p.HealthMessage(), time.Time{}
 	}
@@ -59,7 +62,7 @@ func (p *observedPlugin) SourceHealth() (HealthStatus, string, time.Time) {
 		}
 		if checked.IsZero() {
 			status, message = HealthDegraded, "Awaiting first source read"
-		} else if !success || time.Since(checked) > time.Minute || good.IsZero() || time.Since(good) > 15*time.Minute {
+		} else if !success || time.Since(checked) > collectionOverdueAfter || good.IsZero() || time.Since(good) > 15*time.Minute {
 			status, message = HealthDegraded, "Source read failed, missing, or overdue"
 		}
 	}

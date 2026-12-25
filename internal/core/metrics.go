@@ -10,7 +10,7 @@ import (
 )
 
 // MetricsRegistry builds a registry from plugin collectors.
-func MetricsRegistry(plugins []Plugin) *prometheus.Registry {
+func MetricsRegistry(plugins []*ObservedPlugin) *prometheus.Registry {
 	registry := prometheus.NewRegistry()
 
 	for _, collector := range oauth.MetricsCollectors() {

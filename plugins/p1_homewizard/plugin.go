@@ -45,7 +45,6 @@ func (p Plugin) ID() string {
 
 func (p Plugin) Manifest() core.Manifest {
 	return core.Manifest{
-		PluginID:    "p1_homewizard",
 		DisplayName: "P1 Homewizard",
 		Version:     "0.1.0",
 		Services:    []string{"gohome.plugins.p1_homewizard.v1.P1HomewizardService"},

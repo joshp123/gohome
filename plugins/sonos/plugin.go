@@ -39,7 +39,6 @@ func (p Plugin) ID() string { return "sonos" }
 
 func (p Plugin) Manifest() core.Manifest {
 	return core.Manifest{
-		PluginID:    "sonos",
 		DisplayName: "Sonos",
 		Version:     "0.1.0",
 		Services:    []string{"gohome.plugins.sonos.v1.SonosService"},

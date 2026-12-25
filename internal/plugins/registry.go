@@ -17,9 +17,6 @@ func Register(factory Factory) {
 
 // Compiled returns the configured plugin instances for this build.
 func Compiled(cfg *configv1.Config) []core.Plugin {
-	if cfg == nil {
-		return nil
-	}
 	out := make([]core.Plugin, 0, len(compiled))
 	for _, factory := range compiled {
 		plugin, ok := factory(cfg)

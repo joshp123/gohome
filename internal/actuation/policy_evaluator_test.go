@@ -19,10 +19,10 @@ func TestPolicyEvaluateDenyByDefaultAndBounds(t *testing.T) {
 		},
 		Rules: []*actuationv1.DeviceActionRule{
 			{
-				PluginId:               "tado",
-				Action:                 "set_temperature",
-				AllowedTargets:         []string{"Living Room", "Bedroom"},
-				Tier:                   actuationv1.ActionTier_ACTION_TIER_BOUNDED_REVERSIBLE,
+				PluginId:                "tado",
+				Action:                  "set_temperature",
+				AllowedTargets:          []string{"Living Room", "Bedroom"},
+				Tier:                    actuationv1.ActionTier_ACTION_TIER_BOUNDED_REVERSIBLE,
 				RequireApprovalWhenAway: true,
 				NumericBounds: &actuationv1.NumericBounds{
 					MinValue: floatPtr(16.0),
