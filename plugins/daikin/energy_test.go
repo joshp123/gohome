@@ -120,11 +120,7 @@ func TestCapturedGatewayResponse(t *testing.T) {
 		t.Fatal("no energy readings")
 	}
 	ch := make(chan prometheus.Metric, 512)
-	collector := NewMetricsCollector(nil)
-	collector.collectDeviceReadings(ch, []DeviceState{state})
-	collector.errorState.Collect(ch)
-	collector.warningState.Collect(ch)
-	collector.cautionState.Collect(ch)
+	collectUnit(ch, state)
 	close(ch)
 	counts := map[string]int{}
 	var captured snapshotMetrics

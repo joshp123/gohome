@@ -1,8 +1,9 @@
 package daikin
 
 import (
-	context "context"
-	"sort"
+	"context"
+	"maps"
+	"slices"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -67,57 +68,37 @@ func (s *service) GetUnitStatus(ctx context.Context, req *daikinv1.GetUnitStatus
 			continue
 		}
 		if mp.OnOffMode != nil && mp.OnOffMode.Value != "" {
-			v := mp.OnOffMode.Value
-			out.OnOffMode = &v
+			out.OnOffMode = &mp.OnOffMode.Value
 		}
 		if mp.OperationMode != nil && mp.OperationMode.Value != "" {
-			v := mp.OperationMode.Value
-			out.OperationMode = &v
+			out.OperationMode = &mp.OperationMode.Value
 		}
 		if mp.IsInErrorState != nil {
-			v := mp.IsInErrorState.Value
-			out.ErrorState = &v
+			out.ErrorState = &mp.IsInErrorState.Value
 		}
 		if mp.IsInWarningState != nil {
-			v := mp.IsInWarningState.Value
-			out.WarningState = &v
+			out.WarningState = &mp.IsInWarningState.Value
 		}
 		if mp.IsHolidayModeActive != nil {
-			v := mp.IsHolidayModeActive.Value
-			out.HolidayModeActive = &v
+			out.HolidayModeActive = &mp.IsHolidayModeActive.Value
 		}
 		if mp.SensoryData != nil {
-			if m, ok := mp.SensoryData.Value["roomTemperature"]; ok {
-				v := m.Value
-				out.RoomTemperatureCelsius = &v
-			}
-			if m, ok := mp.SensoryData.Value["outdoorTemperature"]; ok {
-				v := m.Value
-				out.OutdoorTemperatureCelsius = &v
-			}
-			if m, ok := mp.SensoryData.Value["roomHumidity"]; ok {
-				v := m.Value
-				out.RoomHumidityPercent = &v
-			}
+			out.RoomTemperatureCelsius = mp.SensoryData.Value["roomTemperature"].Value
+			out.OutdoorTemperatureCelsius = mp.SensoryData.Value["outdoorTemperature"].Value
+			out.RoomHumidityPercent = mp.SensoryData.Value["roomHumidity"].Value
 		}
 		if mp.TemperatureControl != nil {
-			modes := make([]string, 0, len(mp.TemperatureControl.Value.OperationModes))
-			for mode := range mp.TemperatureControl.Value.OperationModes {
-				modes = append(modes, mode)
-			}
-			sort.Strings(modes)
-			for _, mode := range modes {
-				keys := make([]string, 0, len(mp.TemperatureControl.Value.OperationModes[mode].Setpoints))
-				for k := range mp.TemperatureControl.Value.OperationModes[mode].Setpoints {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				for _, k := range keys {
-					sp := mp.TemperatureControl.Value.OperationModes[mode].Setpoints[k]
+			operationModes := mp.TemperatureControl.Value.OperationModes
+			for _, mode := range slices.Sorted(maps.Keys(operationModes)) {
+				setpoints := operationModes[mode].Setpoints
+				for _, key := range slices.Sorted(maps.Keys(setpoints)) {
+					if setpoints[key].Value == nil {
+						continue
+					}
 					out.Setpoints = append(out.Setpoints, &daikinv1.OperationModeSetpoint{
 						OperationMode:      mode,
-						SetpointKey:        k,
-						TemperatureCelsius: sp.Value,
+						SetpointKey:        key,
+						TemperatureCelsius: *setpoints[key].Value,
 					})
 				}
 			}
