@@ -376,9 +376,8 @@ five-second current-map cache. No unsupported dock/motor methods are polled.
 `TestLiveAPIReadOnly` verifies raw status against emitted metrics, operational
 settings, device timestamps, retained records, room and saved-map APIs, and the
 historical PNG HTTP route. It is opt-in with `ROBOROCK_TEST_BOOTSTRAP` and
-`ROBOROCK_TEST_HOST`. Optional `ROBOROCK_HISTORY_EXPORT` writes VictoriaMetrics
-JSONL to a private local path; it never imports it. Optional `ROBOROCK_AUDIT_MAP`
-saves the historical PNG. The test sends only reads.
+`ROBOROCK_TEST_HOST`. Optional `ROBOROCK_AUDIT_MAP` saves the historical PNG. The
+test sends only reads.
 
 ### Scrape-time copies
 

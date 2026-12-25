@@ -3,7 +3,6 @@ package roborock
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"image/png"
 	"net/http"
@@ -103,26 +102,6 @@ func TestLiveAPIReadOnly(t *testing.T) {
 	t.Logf("historical map HTTP 200 PNG %dx%d", image.Bounds().Dx(), image.Bounds().Dy())
 	if path := os.Getenv("ROBOROCK_AUDIT_MAP"); path != "" {
 		if err := os.WriteFile(path, response.Body.Bytes(), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if path := os.Getenv("ROBOROCK_HISTORY_EXPORT"); path != "" {
-		var lines strings.Builder
-		for _, record := range records {
-			for _, r := range cleaningRecordMetrics(&record) {
-				if r.value == nil {
-					continue
-				}
-				line := map[string]any{"metric": map[string]string{"__name__": r.name, "device_id": device.ID, "device_name": device.Name, "model": device.Model, "job": "gohome", "instance": "gohome", "source": "roborock"}, "values": []float64{float64(*r.value) * r.scale}, "timestamps": []int64{*record.End * 1000}}
-				raw, err := json.Marshal(line)
-				if err != nil {
-					t.Fatal(err)
-				}
-				lines.Write(raw)
-				lines.WriteByte('\n')
-			}
-		}
-		if err := os.WriteFile(path, []byte(lines.String()), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
