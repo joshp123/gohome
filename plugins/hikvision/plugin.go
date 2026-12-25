@@ -17,15 +17,13 @@ var agentsMD string
 type Plugin struct {
 	client        *Client
 	stream        *alertStream
-	alarms        *alarmLog
 	frames        *recordedFrames
 	metrics       *MetricsCollector
 	health        core.HealthStatus
 	healthMessage string
 }
 
-// NewPlugin builds the plugin and starts reading the camera's event stream,
-// and its alarm log too when alarm log polling is enabled.
+// NewPlugin builds the plugin and starts reading the camera's event stream.
 func NewPlugin(cfg *hikvisionv1.HikvisionConfig) (Plugin, bool) {
 	if cfg == nil {
 		return Plugin{}, false
@@ -40,16 +38,9 @@ func NewPlugin(cfg *hikvisionv1.HikvisionConfig) (Plugin, bool) {
 	}
 	plugin := newPlugin(client)
 	go plugin.stream.Run(context.Background())
-	if runtimeCfg.AlarmPollInterval > 0 {
-		plugin.alarms = newAlarmLog(client, plugin.metrics.alarmStarted)
-		plugin.alarms.pollInterval = runtimeCfg.AlarmPollInterval
-		plugin.metrics.alarms = plugin.alarms
-		go plugin.alarms.Run(context.Background())
-	}
 	return plugin, true
 }
 
-// newPlugin builds the plugin without the alarm log poller.
 func newPlugin(client *Client) Plugin {
 	metrics := NewMetricsCollector(client)
 	stream := newAlertStream(client, metrics.eventStarted, metrics.eventStopped)
@@ -75,7 +66,7 @@ func (p Plugin) AgentsMD() string {
 
 func (p Plugin) RegisterGRPC(server *grpc.Server) {
 	if p.client != nil {
-		RegisterHikvisionService(server, p.client, p.stream, p.alarms, p.frames)
+		RegisterHikvisionService(server, p.client, p.stream, p.frames)
 	}
 }
 

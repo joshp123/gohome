@@ -50,7 +50,7 @@ Cloud integrations with rotating OAuth refresh tokens (`tado`, `daikin`, and `we
 | `airgradient` | Read-only | Local HTTP | Air-quality sensor readings and device config |
 | `shelly` | Read-only | Local HTTP | Shelly 2PM Gen3 roller shutter positions and relay telemetry |
 | `sonos` | Read-only | Local UPnP | Speaker zones, groups, volume, and playback state |
-| `hikvision` | Read-only | Local ISAPI (Digest auth) | Camera status, live snapshots, recorded frames, event and alarm streams |
+| `hikvision` | Read-only | Local ISAPI (Digest auth) | Camera status, live snapshots, recorded frames, alarm list, event stream |
 | `casambi` | Read-only | Local gRPC bridge | Lights, scenes, switches, and switch presses |
 | `brother` | Read-only | Local HTTP CSV | Printer toner, drum, page counts, paper jams, and recent errors |
 | `unifi` | Read-only | Local HTTPS, Viewer login | LAN, Wi-Fi, WAN, device and per-client telemetry |

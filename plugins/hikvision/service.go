@@ -16,12 +16,11 @@ type service struct {
 	hikvisionv1.UnimplementedHikvisionServiceServer
 	client *Client
 	stream *alertStream
-	alarms *alarmLog
 	frames *recordedFrames
 }
 
-func RegisterHikvisionService(server *grpc.Server, client *Client, stream *alertStream, alarms *alarmLog, frames *recordedFrames) {
-	hikvisionv1.RegisterHikvisionServiceServer(server, &service{client: client, stream: stream, alarms: alarms, frames: frames})
+func RegisterHikvisionService(server *grpc.Server, client *Client, stream *alertStream, frames *recordedFrames) {
+	hikvisionv1.RegisterHikvisionServiceServer(server, &service{client: client, stream: stream, frames: frames})
 }
 
 func (s *service) GetCamera(ctx context.Context, _ *hikvisionv1.GetCameraRequest) (*hikvisionv1.GetCameraResponse, error) {

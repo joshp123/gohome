@@ -13,10 +13,8 @@ import (
 
 const snapshotEndpoint = "/hikvision/snapshot.jpg"
 
-// Pictures from the camera's own recording: at a moment given as ?at=RFC 3339,
-// or at the start of the latest alarm.
+// Pictures from the camera's own recording, at a moment given as ?at=RFC 3339.
 const frameEndpoint = "/hikvision/frame.jpg"
-const alarmFrameEndpoint = "/hikvision/alarm.jpg"
 const snapshotCacheDuration = 5 * time.Second
 
 var _ core.HTTPRegistrant = Plugin{}
@@ -32,26 +30,7 @@ func (p Plugin) RegisterHTTP(mux *http.ServeMux) {
 			http.Error(w, "at must be an RFC 3339 time", http.StatusBadRequest)
 			return
 		}
-		p.serveRecordedFrame(w, r, at, "")
-	})
-	mux.HandleFunc(alarmFrameEndpoint, func(w http.ResponseWriter, r *http.Request) {
-		if !readRequest(w, r) {
-			return
-		}
-		if p.client == nil {
-			http.Error(w, "hikvision unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if p.alarms == nil {
-			http.Error(w, "alarm log polling is off, so gohome knows no latest alarm; use frame.jpg?at=<alarm start>", http.StatusNotFound)
-			return
-		}
-		start, ok := p.alarms.LatestAlarmStart()
-		if !ok {
-			http.Error(w, "no alarm known yet", http.StatusNotFound)
-			return
-		}
-		p.serveRecordedFrame(w, r, start, start.UTC().Format(time.RFC3339))
+		p.serveRecordedFrame(w, r, at)
 	})
 	var mu sync.Mutex
 	var jpeg []byte
@@ -118,7 +97,7 @@ func readRequest(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // serveRecordedFrame answers with the recording's picture at the second at.
-func (p Plugin) serveRecordedFrame(w http.ResponseWriter, r *http.Request, at time.Time, alarmStartedAt string) {
+func (p Plugin) serveRecordedFrame(w http.ResponseWriter, r *http.Request, at time.Time) {
 	if p.frames == nil {
 		http.Error(w, "hikvision unavailable", http.StatusServiceUnavailable)
 		return
@@ -138,9 +117,6 @@ func (p Plugin) serveRecordedFrame(w http.ResponseWriter, r *http.Request, at ti
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("X-Frame-At", second.Format(time.RFC3339))
-	if alarmStartedAt != "" {
-		w.Header().Set("X-Alarm-Started-At", alarmStartedAt)
-	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(picture)

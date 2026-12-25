@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	hikvisionv1 "github.com/joshp123/gohome/proto/gen/plugins/hikvision/v1"
 )
@@ -14,8 +13,6 @@ type Config struct {
 	BaseURL  string
 	Username string
 	Password string
-	// AlarmPollInterval is how often the alarm log is read; 0 means it is not polled.
-	AlarmPollInterval time.Duration
 }
 
 // ConfigFromProto reads the credentials file named in the config.
@@ -38,8 +35,7 @@ func ConfigFromProto(cfg *hikvisionv1.HikvisionConfig) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("hikvision credentials_file: %w", err)
 	}
-	return Config{BaseURL: baseURL, Username: username, Password: password,
-		AlarmPollInterval: time.Duration(cfg.AlarmPollSeconds) * time.Second}, nil
+	return Config{BaseURL: baseURL, Username: username, Password: password}, nil
 }
 
 // parseCredentials reads "username:password". Camera usernames cannot contain

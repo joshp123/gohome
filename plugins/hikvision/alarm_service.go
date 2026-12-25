@@ -6,7 +6,6 @@ import (
 	"time"
 
 	hikvisionv1 "github.com/joshp123/gohome/proto/gen/plugins/hikvision/v1"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -36,28 +35,6 @@ func (s *service) ListAlarms(ctx context.Context, req *hikvisionv1.ListAlarmsReq
 	return response, nil
 }
 
-func (s *service) WatchAlarms(_ *hikvisionv1.WatchAlarmsRequest, server grpc.ServerStreamingServer[hikvisionv1.Alarm]) error {
-	if s.alarms == nil {
-		return status.Error(codes.FailedPrecondition, "alarm log polling is off (Nix: alarmLogPolling.enable), so gohome does not watch alarms; ListAlarms reads the log on request")
-	}
-	sub := s.alarms.Subscribe()
-	defer s.alarms.Unsubscribe(sub)
-	for {
-		select {
-		case <-server.Context().Done():
-			return nil
-		case a, open := <-sub.alarms:
-			if !open {
-				// The only reason a subscription ends on its own.
-				return status.Errorf(codes.ResourceExhausted, "%v; reconnect", sub.ended)
-			}
-			if err := server.Send(alarmProto(a)); err != nil {
-				return err
-			}
-		}
-	}
-}
-
 func (s *service) GetFrame(ctx context.Context, req *hikvisionv1.GetFrameRequest) (*hikvisionv1.GetFrameResponse, error) {
 	if req.GetAt() == nil {
 		return nil, status.Error(codes.InvalidArgument, "at is required")
@@ -81,12 +58,10 @@ func alarmProto(a alarm) *hikvisionv1.Alarm {
 		ChannelId:       a.Channel,
 		StartedAt:       timestamppb.New(a.Start),
 		CameraAlarmType: a.LogType,
-		SeenAt:          optionalTimestamp(a.SeenStart),
 	}
 	if !a.End.IsZero() {
 		message.EndedAt = timestamppb.New(a.End)
 		message.Duration = durationpb.New(a.End.Sub(a.Start))
-		message.SeenAt = optionalTimestamp(a.SeenEnd)
 	}
 	return message
 }

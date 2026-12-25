@@ -40,11 +40,10 @@ in
           locations."/grafana/".proxyPass = "http://127.0.0.1:3000";
           locations."/vm/".proxyPass = "http://127.0.0.1:8428";
           locations."/gohome/".proxyPass = "http://127.0.0.1:${toString cfg.httpPort}/";
-          # Camera pictures: the latest, one from the recording at ?at= (the
-          # query string is passed on), and the latest alarm's.
+          # Camera pictures: the latest, and one from the recording at ?at= (the
+          # query string is passed on).
           locations."= /gohome/hikvision/snapshot.jpg" = cameraPicture "snapshot.jpg";
           locations."= /gohome/hikvision/frame.jpg" = cameraPicture "frame.jpg";
-          locations."= /gohome/hikvision/alarm.jpg" = cameraPicture "alarm.jpg";
         };
       };
 

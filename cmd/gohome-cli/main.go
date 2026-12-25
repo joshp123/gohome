@@ -529,7 +529,7 @@ func writeRootUsage(out render.Renderer) {
 				"shelly <list>",
 				"sonos <status|zones>",
 				"casambi <lights|scenes|switches>",
-				"hikvision <camera|snapshot|events|alarms|watch-alarms|frame>",
+				"hikvision <camera|snapshot|events|alarms|frame>",
 				"brother <status>",
 				"unifi <status>",
 				"lgtv <status>",

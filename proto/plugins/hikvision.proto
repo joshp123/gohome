@@ -51,13 +51,6 @@ message HikvisionConfig {
   string base_url = 1;
   // File holding one line, "username:password". Read-only secret (agenix).
   string credentials_file = 2;
-  // Seconds between reads of the camera's alarm log, start to start, for
-  // WatchAlarms and the alarm metrics. 0 means gohome does not poll the log:
-  // ListAlarms still reads it on request, and WatchAlarms answers
-  // FAILED_PRECONDITION. A new alarm reaches watchers up to this long after
-  // the camera makes it readable, plus the read itself; the camera's own
-  // delay in logging an alarm comes on top.
-  uint32 alarm_poll_seconds = 3;
 }
 
 message Identity {
@@ -196,6 +189,7 @@ message WatchEventsRequest {}
 // These are the alarms its detection filter accepts (for motion filtered to
 // people and vehicles: a person or vehicle). Times are the camera clock.
 message Alarm {
+  reserved 8;
   EventKind kind = 1;
   // ACTIVE when the alarm started, INACTIVE when it ended.
   EventState state = 2;
@@ -207,10 +201,6 @@ message Alarm {
   google.protobuf.Duration duration = 6;
   // The camera's log type for the start, e.g. "motionStart".
   string camera_alarm_type = 7;
-  // When the read that first showed gohome this state was answered. Its gap
-  // from the camera time is the camera's logging delay plus up to one poll
-  // interval and the read, or longer after an outage.
-  google.protobuf.Timestamp seen_at = 8;
 }
 
 message ListAlarmsRequest {
@@ -224,8 +214,6 @@ message ListAlarmsResponse {
   // Oldest first. An alarm whose end is not in the log yet has no ended_at.
   repeated Alarm alarms = 1;
 }
-
-message WatchAlarmsRequest {}
 
 message GetFrameRequest {
   // The moment to show, e.g. an alarm's started_at. Read from the camera's
@@ -256,15 +244,6 @@ service HikvisionService {
   rpc WatchEvents(WatchEventsRequest) returns (stream CameraEvent);
   // Alarms the camera raised (its alarm log), oldest first.
   rpc ListAlarms(ListAlarmsRequest) returns (ListAlarmsResponse);
-  // Each new alarm's start (ACTIVE) and end (INACTIVE), as the camera logs
-  // them, beginning with alarms under way. Only when alarm_poll_seconds is
-  // set: otherwise FAILED_PRECONDITION. gohome reads the log every
-  // alarm_poll_seconds; an alarm logged before gohome started is never sent as new.
-  // While the camera is unreachable the stream stays open; alarms logged
-  // meanwhile arrive when it is readable again, with their true times and a
-  // later seen_at. gohome_hikvision_alarm_log_readable says which. A
-  // subscriber more than 256 alarms behind is ended with RESOURCE_EXHAUSTED.
-  rpc WatchAlarms(WatchAlarmsRequest) returns (stream Alarm);
   // One JPEG from the camera's own recording at a past moment. NOT_FOUND
   // when the camera has no recording at that time.
   rpc GetFrame(GetFrameRequest) returns (GetFrameResponse);

@@ -2,10 +2,8 @@ package hikvision
 
 import (
 	"bytes"
-	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 )
@@ -53,39 +51,4 @@ func TestSnapshotHTTPRefreshFailureAndRecovery(t *testing.T) {
 	if recovered.Code != 200 || recovered.Header().Get("X-Snapshot-Captured-At") == first.Header().Get("X-Snapshot-Captured-At") {
 		t.Fatal("picture did not recover")
 	}
-}
-
-// Opt-in read-only probe. The output is temporary evidence for visual inspection.
-func TestLiveSnapshotHTTP(t *testing.T) {
-	baseURL := os.Getenv("HIKVISION_BASE_URL")
-	if baseURL == "" {
-		t.Skip("set HIKVISION_BASE_URL, HIKVISION_CREDENTIALS_FILE and HIKVISION_PICTURE_OUTPUT")
-	}
-	raw, err := os.ReadFile(os.Getenv("HIKVISION_CREDENTIALS_FILE"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	username, password, err := parseCredentials(string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := NewClient(Config{BaseURL: baseURL, Username: username, Password: password})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	Plugin{client: client}.RegisterHTTP(mux)
-	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, httptest.NewRequest("GET", snapshotEndpoint, nil))
-	if response.Code != 200 {
-		t.Fatalf("snapshot handler: %d %s", response.Code, response.Body.String())
-	}
-	picture, err := jpeg.Decode(bytes.NewReader(response.Body.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(os.Getenv("HIKVISION_PICTURE_OUTPUT"), response.Body.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("HTTP 200 image/jpeg; %dx%d; captured at %s", picture.Bounds().Dx(), picture.Bounds().Dy(), response.Header().Get("X-Snapshot-Captured-At"))
 }

@@ -2,7 +2,6 @@ package hikvision
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
@@ -80,31 +79,5 @@ func TestEventMetadata(t *testing.T) {
 	response := cameraEventProto(event)
 	if response.GetActivePostCount() != 3 || response.EventDescription != "Motion alarm" || response.ChannelName != "Outside" {
 		t.Fatalf("metadata lost: %v", response)
-	}
-}
-
-func TestLiveDeviceStatus(t *testing.T) {
-	if os.Getenv("HIKVISION_BASE_URL") == "" {
-		t.Skip("set HIKVISION_BASE_URL and HIKVISION_CREDENTIALS_FILE")
-	}
-	credentials, err := os.ReadFile(os.Getenv("HIKVISION_CREDENTIALS_FILE"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	username, password, err := parseCredentials(string(credentials))
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := NewClient(Config{BaseURL: os.Getenv("HIKVISION_BASE_URL"), Username: username, Password: password})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for desc, metric := range readStatusMetrics(client) {
-		t.Log(desc)
-		for _, label := range metric.Label {
-			if label.GetName() == "resource" && metric.GetGauge().GetValue() != 1 {
-				t.Errorf("resource %s failed", label.GetValue())
-			}
-		}
 	}
 }

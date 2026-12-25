@@ -20,8 +20,7 @@ camera or update its firmware, and it has no method that could.
 - Take one JPEG snapshot from the main stream.
 - **Alarms**: the alarms the camera raises, as it logs them: the ones its
   detection filter accepts (for motion filtered to people and vehicles, a
-  person or vehicle). List them; watch them as they are logged only with
-  alarm log polling on (off by default).
+  person or vehicle). gohome lists them on request.
 - Read one picture from the camera's own recording at a past moment, such as
   an alarm's start.
 - Watch the raw alert stream (motion, line crossing, intrusion, tamper and
@@ -29,8 +28,7 @@ camera or update its firmware, and it has no method that could.
 
 ## Alarms and raw events
 The camera reports motion in two places, and they are not the same thing:
-- **Alarms** (`ListAlarms`; with alarm log polling on, also `WatchAlarms` and
-  `gohome_hikvision_alarm*` metrics) come from the camera's alarm log. An alarm is logged only when the camera's
+- **Alarms** (`ListAlarms`) come from the camera's alarm log. An alarm is logged only when the camera's
   detection filter accepts it (for motion: a person or vehicle), and each
   logged alarm is a start and a stop line, usually five seconds apart. Use
   these for "someone or something is there".
@@ -49,13 +47,6 @@ The camera reports motion in two places, and they are not the same thing:
   log line is `motionStart`, and raw motion events have target
   `DETECTION_TARGET_UNSPECIFIED`. Raw line-crossing and intrusion events say
   `human` or `vehicle`.
-- With alarm log polling on, an alarm reaches watchers up to one poll
-  interval (`alarm_poll_seconds`, start to start) plus one read (typically under 0.2 s) after the
-  camera makes it readable in its log; the camera's own delay in logging it
-  comes on top. `seen_at` minus `started_at` is the whole delay. During a
-  camera outage they arrive when the log is readable again, with their true start times; `seen_at` shows the delay.
-  Alarms logged before gohome started are history: `ListAlarms` returns them,
-  `WatchAlarms` never sends them as new.
 - The camera's log is a ring buffer; it keeps the last few weeks of alarms.
 - While an event lasts the camera repeats a notification about once a second
   and never says it has ended. gohome turns the repeats into one event: it
@@ -82,21 +73,14 @@ Service `gohome.plugins.hikvision.v1.HikvisionService`:
   `/ISAPI/System/Video/inputs/channels/1/motionDetection`,
   `/ISAPI/Smart/LineDetection/1` and `/ISAPI/Smart/FieldDetection/1` with their
   `/capabilities`.
+- `GetDeviceStatus`: device load, storage, video sessions and recording
+  flags; see Device status below. Reads `/ISAPI/System/status`,
+  `/ISAPI/ContentMgmt/Storage`, `/ISAPI/Streaming/status` and
+  `/ISAPI/ContentMgmt/record/tracks`.
 - `GetSnapshot`: one full-resolution JPEG from
   `/ISAPI/Streaming/channels/101/picture`.
 - `ListAlarms(since, until)`: the alarms the camera logged, oldest first,
   paired from start and stop lines. Reads `/ISAPI/ContentMgmt/logSearch`.
-- `WatchAlarms`: only with alarm log polling on; otherwise
-  `FAILED_PRECONDITION`, because gohome then reads the log only on request
-  and is not a live alarm source. Server stream of `Alarm`, one `ACTIVE`
-  when a new alarm's start is logged and one `INACTIVE` with `ended_at` and
-  `duration` when its stop is logged (both in one read when the whole alarm was logged between
-  two reads), beginning with announced alarms under way. Each alarm is sent
-  once. While the camera is unreachable the stream stays open, and alarms
-  logged meanwhile arrive when it is readable again, with their true times
-  and a later `seen_at`; `gohome_hikvision_alarm_log_readable` says whether
-  the log is being read. `RESOURCE_EXHAUSTED` for a subscriber more than 256
-  alarms behind.
 - `GetFrame(at)`: one full-resolution JPEG from the camera's recording at the
   second `at`. Finds the recording with `/ISAPI/ContentMgmt/search` (track
   101), then plays it back over RTSP from that second and decodes the first
@@ -114,7 +98,7 @@ Service `gohome.plugins.hikvision.v1.HikvisionService`:
   behind is ended with `RESOURCE_EXHAUSTED`. Reconnect after either.
 
 CLI: `gohome-cli hikvision camera`, `gohome-cli hikvision snapshot <file.jpg>`,
-`gohome-cli hikvision alarms [24h]`, `gohome-cli hikvision watch-alarms`,
+`gohome-cli hikvision alarms [24h]`,
 `gohome-cli hikvision frame <RFC 3339 time> <file.jpg>`,
 `gohome-cli hikvision events` (raw; add `--json` before `hikvision` for JSON).
 
@@ -122,13 +106,10 @@ CLI: `gohome-cli hikvision camera`, `gohome-cli hikvision snapshot <file.jpg>`,
 <!-- Written by AI on 2026.11.08 by model gpt-6-astra and on 2026.11.09 by model claude opus 5.5. -->
 `GET /hikvision/snapshot.jpg` (also `HEAD`) serves the main-stream JPEG.
 `GET /hikvision/frame.jpg?at=<RFC 3339>` serves the recorded picture at that
-second, as `GetFrame`, with `X-Frame-At`. `GET /hikvision/alarm.jpg` serves
-the recorded picture at the start of the latest logged alarm, with
-`X-Frame-At` and `X-Alarm-Started-At`; it needs alarm log polling and
-answers 404 while polling is off. These two answer 404 when nothing was
-recorded at that second (or no alarm is known), 400 for a bad `at`, 503 when
-ffmpeg is missing, 502 when the camera fails. Recorded pictures are kept in
-memory for five minutes (the last eight), so dashboard refreshes do not replay
+second, as `GetFrame`, with `X-Frame-At`. It answers 404 when nothing was
+recorded at that second, 400 for a bad `at`, 503 when
+ffmpeg is missing, 502 when the camera fails. Up to eight recorded pictures
+are kept in memory for five minutes, so dashboard refreshes do not replay
 the recording; nothing is written to disk.
 Grafana uses `/gohome/hikvision/<picture>` on the hub; nginx forwards these
 routes, query string included, to the Hikvision instance in
@@ -156,15 +137,6 @@ Metrics (Prometheus):
 - `gohome_hikvision_alert_stream_connected`
 - `gohome_hikvision_alert_stream_last_message_timestamp_seconds`: includes
   keep-alives, so it is at most ten seconds old while the stream is healthy.
-- The four alarm metrics below exist only with alarm log polling on.
-- `gohome_hikvision_alarms_total{kind}`: alarms the camera logged since
-  gohome started (counter; history before the start is not counted).
-- `gohome_hikvision_last_alarm_start_timestamp_seconds{kind}`: when the latest
-  logged alarm started, camera clock, including alarms from before gohome
-  started. Absent while the alarm log is unreadable.
-- `gohome_hikvision_alarm_log_readable`: 1 if gohome read the alarm log in the
-  last minute.
-- `gohome_hikvision_alarm_log_last_read_timestamp_seconds`
 - `gohome_hikvision_events_total{kind,target}`: raw alert-stream events that
   started since gohome started, one per event however long it lasted.
 - `gohome_hikvision_events_active{kind,target}`: raw events happening now (more
@@ -185,8 +157,6 @@ camera text or image is ever a label.
 - `UNAVAILABLE` with a network error: the camera is unreachable.
 - Event stream "no message from the camera for 1m0s": the connection went
   silent; gohome reconnects with backoff up to one minute.
-- With alarm log polling on, read errors are logged once until the log is
-  readable again; gohome keeps trying every poll interval.
 
 ## Required Config
 Canonical config file: `/etc/gohome/config.pbtxt` (textproto).
@@ -195,11 +165,6 @@ Fields:
 - `hikvision.base_url` (required): the camera's origin, with its HTTP port
   when that is not 80
 - `hikvision.credentials_file` (required): one line, `username:password`
-- `hikvision.alarm_poll_seconds` (optional): seconds between reads of the
-  alarm log, start to start, for `WatchAlarms` and the alarm metrics. Absent
-  or 0, gohome does not poll the log. Nix:
-  `services.gohome.plugins.hikvision.alarmLogPolling.enable` (default false)
-  and `.intervalSeconds` (default 5, used only when enabled).
 
 Example:
 ```
@@ -251,9 +216,7 @@ scrape. Each uses a Digest challenge plus an authenticated request: 16 HTTP
 requests per 15-second scrape, plus the existing persistent alert stream.
 Live collection of the four status resources completed in under a second.
 No cloud API or login is involved. Snapshots remain demand-driven and cached
-for five seconds. The alarm log is read on request (`ListAlarms`), and with
-alarm log polling on also every `alarm_poll_seconds` by its own poller (one
-search, two HTTP requests), never by the scrape. Capability scans and
+for five seconds. The alarm log is read only on request (`ListAlarms`). Capability scans and
 diagnostic dumps are audit operations, never scrape operations.
 
 ### API assessment
@@ -288,17 +251,7 @@ Sanitised live response shapes are in `testdata/System_status.xml`,
 `ContentMgmt_record_tracks.xml`. They carry no camera credentials, client
 addresses, track GUIDs or device serial numbers. Tests cover resource
 failure/recovery, omitted readings, wrong response types and event metadata
-retention; for alarms, pairing, paging, history not replayed, each alarm sent
-once, catch-up after an outage, absence while the log is unreadable, and
-polling off.
-
-Opt-in live probes read the real camera through the production code and never
-change a setting. Set `HIKVISION_BASE_URL` and a protected
-`HIKVISION_CREDENTIALS_FILE`, then: `TestLiveDeviceStatus` prints the status
-metrics; `TestLiveAlarmLog` (with `HIKVISION_ALARMS_SINCE`, e.g. `240h`)
-prints every alarm, to compare one-for-one with the camera's own log page;
-`TestLiveRecordedFrame` (ffmpeg on `PATH`) reads the latest alarm's recorded
-picture and prints only its size and timing.
+retention; for alarms, pairing and paging.
 
 Sources: [Hikvision ISAPI developer guide](https://raw.githubusercontent.com/loozhengyuan/hikvision-sdk/master/resources/isapi.pdf),
 sections XML_DeviceStatus, XML_hdd, XML_EventNotificationAlert and ContentMgmt

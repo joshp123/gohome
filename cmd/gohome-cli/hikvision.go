@@ -103,30 +103,6 @@ func hikvisionCmd(ctx context.Context, conn *grpc.ClientConn, out render.Rendere
 		_ = out.WriteTable([]string{"STARTED", "KIND", "STATE", "DURATION"}, rows)
 		return render.ExitOK
 
-	case "watch-alarms":
-		watchCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
-		stream, err := client.WatchAlarms(watchCtx, &hikvisionv1.WatchAlarmsRequest{})
-		if err != nil {
-			out.WriteError("hikvision watch-alarms", err, render.ExitRuntimeError)
-			return render.ExitRuntimeError
-		}
-		for {
-			alarm, err := stream.Recv()
-			if err != nil {
-				if watchCtx.Err() != nil {
-					return render.ExitOK
-				}
-				out.WriteError("hikvision watch-alarms", err, render.ExitRuntimeError)
-				return render.ExitRuntimeError
-			}
-			if out.Format == render.FormatJSON {
-				_ = out.WriteProtoCompact(alarm)
-				continue
-			}
-			_ = out.WriteLine(strings.Join(alarmRow(alarm), "\t"))
-		}
-
 	case "frame":
 		if len(args) < 3 {
 			out.WriteError("hikvision frame", fmt.Errorf("usage: frame <RFC 3339 time> <file.jpg>"), render.ExitUsageError)
@@ -184,7 +160,6 @@ func writeHikvisionUsage(out render.Renderer) {
 				"snapshot <file>      save one JPEG from the main stream",
 				"events               print raw alert-stream events as they arrive",
 				"alarms [24h]         list the alarms the camera logged in the last period",
-				"watch-alarms         print alarms as the camera logs them",
 				"frame <time> <file>  save the recorded JPEG at an RFC 3339 time",
 			},
 		},

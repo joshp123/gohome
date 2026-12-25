@@ -14,12 +14,11 @@ import (
 // vocabularies, never from camera text.
 var eventLabels = []string{"kind", "target"}
 
-// MetricsCollector reads the camera on each scrape, counts raw alert-stream
-// events as they arrive, and counts the alarms the camera logs.
+// MetricsCollector reads the camera on each scrape, and counts raw alert-stream
+// events as they arrive.
 type MetricsCollector struct {
 	client *Client
 	stream *alertStream
-	alarms *alarmLog
 
 	scrapeSuccess     *prometheus.Desc
 	lastSuccess       prometheus.Gauge
@@ -30,10 +29,6 @@ type MetricsCollector struct {
 	events            *prometheus.CounterVec
 	eventsActive      *prometheus.GaugeVec
 	lastEvent         *prometheus.GaugeVec
-	alarmsTotal       *prometheus.CounterVec
-	lastAlarmStart    *prometheus.Desc
-	alarmLogReadable  *prometheus.Desc
-	alarmLogLastRead  *prometheus.Desc
 }
 
 func NewMetricsCollector(client *Client) *MetricsCollector {
@@ -67,17 +62,6 @@ func NewMetricsCollector(client *Client) *MetricsCollector {
 			Name: "gohome_hikvision_last_event_timestamp_seconds",
 			Help: "When the latest raw alert-stream event of this kind and target started (epoch seconds)",
 		}, eventLabels),
-		alarmsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "gohome_hikvision_alarms_total",
-			Help: "Alarms the camera raised and logged since gohome started: the ones its detection filter accepted (a person or vehicle, for motion filtered to them). Only while alarm log polling is enabled.",
-		}, []string{"kind"}),
-		lastAlarmStart: prometheus.NewDesc("gohome_hikvision_last_alarm_start_timestamp_seconds",
-			"When the latest logged alarm of this kind started, camera clock (epoch seconds). Absent while the alarm log is unreadable, and when alarm log polling is off.",
-			[]string{"kind"}, nil),
-		alarmLogReadable: prometheus.NewDesc("gohome_hikvision_alarm_log_readable",
-			"Whether gohome read the camera's alarm log in the last minute (1) or not (0). Only while alarm log polling is enabled.", nil, nil),
-		alarmLogLastRead: prometheus.NewDesc("gohome_hikvision_alarm_log_last_read_timestamp_seconds",
-			"When gohome last read the camera's alarm log (epoch seconds). Only while alarm log polling is enabled.", nil, nil),
 	}
 }
 
@@ -86,10 +70,6 @@ func (c *MetricsCollector) eventStarted(event cameraEvent) {
 	c.events.With(labels).Inc()
 	c.eventsActive.With(labels).Inc()
 	c.lastEvent.With(labels).Set(float64(event.ReceivedAt.Unix()))
-}
-
-func (c *MetricsCollector) alarmStarted(a alarm) {
-	c.alarmsTotal.With(prometheus.Labels{"kind": kindLabel(a.Kind)}).Inc()
 }
 
 func (c *MetricsCollector) eventStopped(event cameraEvent) {
@@ -121,10 +101,6 @@ func (c *MetricsCollector) Describe(ch chan<- *prometheus.Desc) {
 	c.events.Describe(ch)
 	c.eventsActive.Describe(ch)
 	c.lastEvent.Describe(ch)
-	c.alarmsTotal.Describe(ch)
-	ch <- c.lastAlarmStart
-	ch <- c.alarmLogReadable
-	ch <- c.alarmLogLastRead
 }
 
 // settingsRead is what each scrape reads from the camera.
@@ -184,25 +160,6 @@ func (c *MetricsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	c.events.Collect(ch)
 	c.lastEvent.Collect(ch)
-	c.collectAlarms(ch)
-}
-
-func (c *MetricsCollector) collectAlarms(ch chan<- prometheus.Metric) {
-	c.alarmsTotal.Collect(ch)
-	if c.alarms == nil {
-		return
-	}
-	status := c.alarms.Status()
-	ch <- prometheus.MustNewConstMetric(c.alarmLogReadable, prometheus.GaugeValue, boolValue(status.Readable))
-	if !status.LastRead.IsZero() {
-		ch <- prometheus.MustNewConstMetric(c.alarmLogLastRead, prometheus.GaugeValue, float64(status.LastRead.Unix()))
-	}
-	if !status.Readable {
-		return
-	}
-	for kind, start := range status.LatestStart {
-		ch <- prometheus.MustNewConstMetric(c.lastAlarmStart, prometheus.GaugeValue, float64(start.Unix()), kindLabel(kind))
-	}
 }
 
 func boolValue(b bool) float64 {
