@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	lgtvv1 "github.com/joshp123/gohome/proto/gen/plugins/lgtv/v1"
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
@@ -118,21 +120,20 @@ func NewClient(host string, port uint32, user, sshKeyFile, hostKey, deviceName s
 
 // FetchTelevisionStatus polls the television over SSH and parses the telemetry snapshot.
 // When the TV is powered off and unreachable on TCP, it returns an off-state snapshot with nil error.
-func (c *Client) FetchTelevisionStatus(ctx context.Context) (TelevisionStatus, error) {
-	now := time.Now().UTC()
+func (c *Client) FetchTelevisionStatus(ctx context.Context) (*lgtvv1.TelevisionStatus, error) {
+	now := time.Now()
 	output, err := c.runner(ctx, probeScript)
+	if errors.Is(err, errHostUnreachable) {
+		return &lgtvv1.TelevisionStatus{
+			DeviceName:    c.deviceName,
+			Host:          c.host,
+			PowerState:    lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_OFF,
+			PowerStateRaw: "Off",
+			ObservedAt:    timestamppb.New(now),
+		}, nil
+	}
 	if err != nil {
-		if errors.Is(err, errHostUnreachable) {
-			return TelevisionStatus{
-				DeviceName:    c.deviceName,
-				Host:          c.host,
-				Reachable:     false,
-				PowerState:    PowerStateOff,
-				PowerStateRaw: "Off",
-				ObservedAt:    now,
-			}, nil
-		}
-		return TelevisionStatus{}, err
+		return nil, err
 	}
 	return ParseProbeOutput(c.deviceName, c.host, output, now)
 }
@@ -157,16 +158,17 @@ func (c *Client) runSSHProbe(ctx context.Context, command string) (string, error
 	}
 
 	address := net.JoinHostPort(c.host, strconv.Itoa(int(c.port)))
-	dialCtx, cancelDial := context.WithTimeout(ctx, sshDialTimeout)
-	defer cancelDial()
-
 	dialer := &net.Dialer{Timeout: sshDialTimeout}
-	rawConn, err := dialer.DialContext(dialCtx, "tcp", address)
+	rawConn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
-		// Parent context cancellation is caller timeout/cancellation; otherwise TCP dial
-		// failure (refused, host unreachable, dial timeout) means the TV is powered off.
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("dial lgtv %s: %w", address, ctx.Err())
+		}
+		// A name that does not resolve says nothing about the TV. Any other failure to connect (refused, host
+		// unreachable, dial timeout) means it is off.
+		var lookupErr *net.DNSError
+		if errors.As(err, &lookupErr) {
+			return "", fmt.Errorf("resolve lgtv %s: %w", address, err)
 		}
 		return "", fmt.Errorf("%w (%s: %w)", errHostUnreachable, address, err)
 	}
@@ -182,7 +184,6 @@ func (c *Client) runSSHProbe(ctx context.Context, command string) (string, error
 		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback:   c.hostKeyCB,
 		HostKeyAlgorithms: c.hostKeyAlgorithms,
-		Timeout:           lgtvRequestTimeout,
 	}
 
 	clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, address, sshConfig)

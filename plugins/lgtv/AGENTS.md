@@ -58,4 +58,6 @@ When the TV is powered off or in deep standby and refuses or times out the TCP c
 
 - Missing/unreadable SSH key file or invalid key format: fails the scrape (`gohome_lgtv_scrape_success=0`).
 - SSH authentication failure or pinned host-key mismatch: fails the scrape (`gohome_lgtv_scrape_success=0`).
+- A hostname that does not resolve: fails the scrape. The name must resolve while the TV is off; otherwise use an IP address.
+- The TV answers, but its power state is missing or unknown: `power_on`, `screen_on` and `power_state` are absent and the scrape succeeds.
 - TCP connection refused / host unreachable / dial timeout: treated as normal TV power-off / standby (`gohome_lgtv_power_on=0`, `gohome_lgtv_scrape_success=1`).

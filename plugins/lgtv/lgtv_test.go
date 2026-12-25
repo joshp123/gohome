@@ -63,23 +63,23 @@ func TestParseProbeOutputActive(t *testing.T) {
 		t.Fatalf("ParseProbeOutput returned error: %v", err)
 	}
 
-	if !st.Reachable || st.PowerState != PowerStateActive || !st.IsPowerOn() || !st.IsScreenOn() {
-		t.Fatalf("unexpected power state: reachable=%v state=%q", st.Reachable, st.PowerState)
+	if !st.Reachable || st.PowerState != lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_ACTIVE {
+		t.Fatalf("unexpected power state: reachable=%v state=%v", st.Reachable, st.PowerState)
 	}
-	if st.ModelName != "OLED65E42-ALLSAFE" || st.FirmwareVersion != "23.20.10" || st.SDKVersion != "9.2.0" {
-		t.Fatalf("unexpected device info: %+v", st)
+	if st.ModelName != "OLED65E42-ALLSAFE" || st.FirmwareVersion != "23.20.10" || st.SdkVersion != "9.2.0" {
+		t.Fatalf("unexpected device info: %v", st)
 	}
-	if st.ForegroundAppID != "com.webos.app.hdmi4" {
-		t.Fatalf("unexpected foreground app: %q", st.ForegroundAppID)
+	if st.ForegroundAppId != "com.webos.app.hdmi4" {
+		t.Fatalf("unexpected foreground app: %q", st.ForegroundAppId)
 	}
 	if st.Video == nil || !st.Video.Connected || st.Video.Width != 3840 || st.Video.Height != 2160 || st.Video.FrameRateHz != 120 {
-		t.Fatalf("unexpected video: %+v", st.Video)
+		t.Fatalf("unexpected video: %v", st.Video)
 	}
-	if st.Video.HDRType != "HDR10" || !st.Video.GameMode || !st.Video.ALLMEnabled || !st.Video.FreeSyncEnabled || !st.Video.HFREnabled {
-		t.Fatalf("unexpected video flags: %+v", st.Video)
+	if st.Video.HdrType != "HDR10" || !st.Video.GetGameMode() || !st.Video.GetAllmEnabled() || !st.Video.GetFreesyncEnabled() || !st.Video.GetHfrEnabled() {
+		t.Fatalf("unexpected video flags: %v", st.Video)
 	}
 	if st.Picture == nil || st.Picture.PictureMode != "hdrGame" || st.Picture.DynamicRange != "hdrALLM" || st.Picture.Input != "hdmi4" {
-		t.Fatalf("unexpected picture: %+v", st.Picture)
+		t.Fatalf("unexpected picture: %v", st.Picture)
 	}
 	if st.Picture.Backlight == nil || *st.Picture.Backlight != 85 {
 		t.Fatalf("expected backlight 85, got %v", st.Picture.Backlight)
@@ -87,20 +87,20 @@ func TestParseProbeOutputActive(t *testing.T) {
 	if st.Picture.ColorTemperature == nil || *st.Picture.ColorTemperature != 25 {
 		t.Fatalf("expected color temperature 25 (from W25), got %v", st.Picture.ColorTemperature)
 	}
-	if st.OLED == nil || st.OLED.TotalUsageHours == nil || *st.OLED.TotalUsageHours != 412 {
-		t.Fatalf("unexpected OLED hours: %+v", st.OLED)
+	if st.Oled == nil || st.Oled.TotalUsageHours == nil || *st.Oled.TotalUsageHours != 412 {
+		t.Fatalf("unexpected OLED hours: %v", st.Oled)
 	}
-	if st.OLED.PanelTemperatureCelsius == nil || *st.OLED.PanelTemperatureCelsius != 34.37 {
-		t.Fatalf("expected panel temp 34.37, got %v", st.OLED.PanelTemperatureCelsius)
+	if st.Oled.PanelTemperatureCelsius == nil || *st.Oled.PanelTemperatureCelsius != 34.37 {
+		t.Fatalf("expected panel temp 34.37, got %v", st.Oled.PanelTemperatureCelsius)
 	}
-	if st.OLED.ShortRefreshCount == nil || *st.OLED.ShortRefreshCount != 88 || st.OLED.LongRefreshCount == nil || *st.OLED.LongRefreshCount != 1 {
-		t.Fatalf("unexpected pixel refresh counts: %+v", st.OLED)
+	if st.Oled.ShortRefreshCount == nil || *st.Oled.ShortRefreshCount != 88 || st.Oled.LongRefreshCount == nil || *st.Oled.LongRefreshCount != 1 {
+		t.Fatalf("unexpected pixel refresh counts: %v", st.Oled)
 	}
 	if st.Audio == nil || st.Audio.Volume == nil || *st.Audio.Volume != 42 || st.Audio.Muted == nil || *st.Audio.Muted {
-		t.Fatalf("unexpected audio: %+v", st.Audio)
+		t.Fatalf("unexpected audio: %v", st.Audio)
 	}
 	if len(st.Inputs) != 2 || st.Inputs[0].SignalPresent || !st.Inputs[1].SignalPresent {
-		t.Fatalf("unexpected inputs: %+v", st.Inputs)
+		t.Fatalf("unexpected inputs: %v", st.Inputs)
 	}
 }
 
@@ -118,12 +118,58 @@ __GOHOME_END__
 	if err != nil {
 		t.Fatalf("expected graceful partial parse, got error: %v", err)
 	}
-	if st.PowerState != PowerStateScreenOff || !st.IsPowerOn() || st.IsScreenOn() {
-		t.Fatalf("expected screen_off (power on, screen off), got %q", st.PowerState)
+	if st.PowerState != lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_SCREEN_OFF {
+		t.Fatalf("expected screen off, got %v", st.PowerState)
 	}
-	if st.OLED != nil {
-		t.Fatalf("expected nil OLED health when oledepl fails, got %+v", st.OLED)
+	if st.Oled != nil {
+		t.Fatalf("expected nil OLED health when oledepl fails, got %v", st.Oled)
 	}
+}
+
+func TestScreenSaverIsNotOff(t *testing.T) {
+	if got := normalizePowerState("Screen Saver"); got != lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_ACTIVE {
+		t.Fatalf("a TV showing a screen saver is %v, want active", got)
+	}
+}
+
+// The TV answers but its power service does not. That must not be stored as off.
+func TestUnknownPowerStateIsAbsent(t *testing.T) {
+	metrics := collectMetrics(t, NewMetricsCollector(&Client{deviceName: "allsafe-tv", runner: func(context.Context, string) (string, error) {
+		return "__GOHOME_SECTION:foreground__\n{\"returnValue\":true,\"appId\":\"netflix\"}\n__GOHOME_END__\n", nil
+	}}))
+	assertMetricValue(t, metrics, "gohome_lgtv_scrape_success", nil, 1)
+	for _, name := range []string{"gohome_lgtv_power_on", "gohome_lgtv_screen_on", "gohome_lgtv_power_state"} {
+		if _, present := metrics[name]; present {
+			t.Errorf("%s is present without a power state", name)
+		}
+	}
+}
+
+func TestUnresolvableHostnameIsNotOff(t *testing.T) {
+	client, err := NewClient("tv.invalid", 0, "", writeClientKey(t), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, err := client.FetchTelevisionStatus(context.Background()); err == nil {
+		t.Fatalf("a name that does not resolve was reported as %v", status.PowerState)
+	}
+}
+
+func writeClientKey(t *testing.T) string {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "tv-key")
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestMetricsCollectorActiveAndStandbyOff(t *testing.T) {
@@ -192,7 +238,7 @@ func TestGRPCServiceGetTelevisionStatus(t *testing.T) {
 		t.Fatalf("expected ACTIVE, got %v", st.GetPowerState())
 	}
 	if st.GetOled().GetTotalUsageHours() != 412 || st.GetOled().GetPanelTemperatureCelsius() != 34.37 {
-		t.Fatalf("unexpected proto OLED stats: %+v", st.GetOled())
+		t.Fatalf("unexpected proto OLED stats: %v", st.GetOled())
 	}
 }
 
@@ -272,18 +318,18 @@ func TestSSHClientEndToEndWithMockServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchTelevisionStatus over mock SSH failed: %v", err)
 	}
-	if !st.Reachable || st.PowerState != PowerStateActive || st.ModelName != "OLED65E42-ALLSAFE" {
-		t.Fatalf("unexpected SSH status: %+v", st)
+	if !st.Reachable || st.PowerState != lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_ACTIVE || st.ModelName != "OLED65E42-ALLSAFE" {
+		t.Fatalf("unexpected SSH status: %v", st)
 	}
 
-	// Shut down mock server to verify connection refused maps cleanly to PowerStateOff.
+	// Shut down mock server to verify connection refused means the TV is off.
 	_ = ln.Close()
 	offStatus, err := client.FetchTelevisionStatus(context.Background())
 	if err != nil {
 		t.Fatalf("expected nil error when TV TCP port is closed, got: %v", err)
 	}
-	if offStatus.Reachable || offStatus.PowerState != PowerStateOff {
-		t.Fatalf("expected off status when unreachable, got: %+v", offStatus)
+	if offStatus.Reachable || offStatus.PowerState != lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_OFF {
+		t.Fatalf("expected off status when unreachable, got: %v", offStatus)
 	}
 }
 

@@ -45,11 +45,11 @@ message VideoOutputSignal {
   string scan_type = 9;
   bool muted = 10;
   string hdr_type = 11;
-  bool game_mode = 12;
-  bool allm_enabled = 13;
-  bool freesync_enabled = 14;
-  bool hfr_enabled = 15;
-  bool dsc_enabled = 16;
+  optional bool game_mode = 12;
+  optional bool allm_enabled = 13;
+  optional bool freesync_enabled = 14;
+  optional bool hfr_enabled = 15;
+  optional bool dsc_enabled = 16;
   string pixel_encoding = 17;
   string colorimetry = 18;
   string avi_content_type = 19;

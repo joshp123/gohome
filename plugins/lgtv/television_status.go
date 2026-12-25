@@ -1,130 +1,25 @@
 package lgtv
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	lgtvv1 "github.com/joshp123/gohome/proto/gen/plugins/lgtv/v1"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// PowerState represents the normalized television power state.
-type PowerState string
-
-const (
-	PowerStateUnknown       PowerState = "unknown"
-	PowerStateOff           PowerState = "off"
-	PowerStateActive        PowerState = "active"
-	PowerStateScreenOff     PowerState = "screen_off"
-	PowerStateActiveStandby PowerState = "active_standby"
-	PowerStateSuspend       PowerState = "suspend"
-)
-
-// AllPowerStates lists the bounded set of states exported on gohome_lgtv_power_state.
-var AllPowerStates = []PowerState{
-	PowerStateOff,
-	PowerStateActive,
-	PowerStateScreenOff,
-	PowerStateActiveStandby,
-	PowerStateSuspend,
-}
-
-// VideoOutputSignal holds decoded telemetry from com.webos.service.videooutput/getStatus (MAIN sink).
-type VideoOutputSignal struct {
-	Connected       bool
-	Sink            string
-	AppID           string
-	Source          string
-	ContentType     string
-	Width           uint32
-	Height          uint32
-	FrameRateHz     float64
-	ScanType        string
-	Muted           bool
-	HDRType         string
-	GameMode        bool
-	ALLMEnabled     bool
-	FreeSyncEnabled bool
-	HFREnabled      bool
-	DSCEnabled      bool
-	PixelEncoding   string
-	Colorimetry     string
-	AVIContentType  string
-}
-
-// PictureSettings holds decoded picture mode and scalar calibration values.
-type PictureSettings struct {
-	PictureMode           string
-	DynamicRange          string
-	Input                 string
-	Backlight             *int32
-	Contrast              *int32
-	Brightness            *int32
-	Sharpness             *int32
-	ColorTemperature      *int32
-	ColorGamut            string
-	EnergySaving          string
-	HDRDynamicToneMapping string
-}
-
-// OledPanelHealth holds decoded OLED lifetime hours, pixel refresher counters, and panel temperature.
-type OledPanelHealth struct {
-	TotalUsageHours          *uint64
-	PanelTemperatureCelsius  *float64
-	ShortRefreshCount        *uint64
-	ShortRefreshLastHours    *uint64
-	ShortRefreshIntervalHrs  *uint64
-	LongRefreshCount         *uint64
-	LongRefreshLastHours     *uint64
-	LongRefreshIntervalHours *uint64
-}
-
-// AudioOutputStatus holds decoded master audio volume, mute, and active output route.
-type AudioOutputStatus struct {
-	Volume      *uint32
-	MaxVolume   *uint32
-	Muted       *bool
-	SoundOutput string
-}
-
-// ExternalInputPort holds one HDMI/external port entry from com.webos.service.eim/getAllInputStatus.
-type ExternalInputPort struct {
-	ID            string
-	Label         string
-	Port          uint32
-	AppID         string
-	Connected     bool
-	SignalPresent bool
-	Active        bool
-}
-
-// TelevisionStatus is the strongly typed telemetry snapshot for one LG webOS TV.
-type TelevisionStatus struct {
-	DeviceName      string
-	Host            string
-	Reachable       bool
-	PowerState      PowerState
-	PowerStateRaw   string
-	ModelName       string
-	FirmwareVersion string
-	SDKVersion      string
-	ForegroundAppID string
-	Video           *VideoOutputSignal
-	Picture         *PictureSettings
-	OLED            *OledPanelHealth
-	Audio           *AudioOutputStatus
-	Inputs          []ExternalInputPort
-	ObservedAt      time.Time
-}
-
-// IsPowerOn reports whether the TV is awake (either actively displaying or audio-only screen-off).
-func (s TelevisionStatus) IsPowerOn() bool {
-	return s.PowerState == PowerStateActive || s.PowerState == PowerStateScreenOff
-}
-
-// IsScreenOn reports whether the OLED/LCD panel is actively lit.
-func (s TelevisionStatus) IsScreenOn() bool {
-	return s.PowerState == PowerStateActive
+// powerStateLabels are the values of the state label on gohome_lgtv_power_state.
+var powerStateLabels = map[lgtvv1.TelevisionPowerState]string{
+	lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_OFF:            "off",
+	lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_ACTIVE:         "active",
+	lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_SCREEN_OFF:     "screen_off",
+	lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_ACTIVE_STANDBY: "active_standby",
+	lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_SUSPEND:        "suspend",
 }
 
 const (
@@ -133,21 +28,26 @@ const (
 	sectionEndMarker    = "__GOHOME_END__"
 )
 
-// Raw wire payloads decoded at the luna-send boundary.
+// lunaReply is part of every luna-send reply.
+type lunaReply struct {
+	ReturnValue bool `json:"returnValue"`
+}
+
+func (r lunaReply) succeeded() bool { return r.ReturnValue }
 
 type lunaPowerResponse struct {
-	ReturnValue bool   `json:"returnValue"`
-	State       string `json:"state"`
+	lunaReply
+	State string `json:"state"`
 }
 
 type lunaForegroundAppResponse struct {
-	ReturnValue bool   `json:"returnValue"`
-	AppID       string `json:"appId"`
+	lunaReply
+	AppID string `json:"appId"`
 }
 
 type lunaVideoOutputResponse struct {
-	ReturnValue bool                  `json:"returnValue"`
-	Video       []lunaVideoSinkStatus `json:"video"`
+	lunaReply
+	Video []lunaVideoSinkStatus `json:"video"`
 }
 
 type lunaVideoSinkStatus struct {
@@ -165,21 +65,21 @@ type lunaVideoSinkStatus struct {
 }
 
 type lunaVideoInfoBody struct {
-	HDRType              string `json:"hdrType"`
-	IsGameMode           bool   `json:"isGameMode"`
-	ALLMEnabled          int    `json:"allmEnabled"`
-	FreeSyncEnabled      int    `json:"freesyncEnabled"`
-	HFREnabled           int    `json:"hfrEnabled"`
-	DSCEnabled           bool   `json:"dscEnabled"`
-	PixelEncoding        string `json:"pixelEncoding"`
-	ExtendedColorimetry  string `json:"extendedColormetry"`
+	HDRType               string `json:"hdrType"`
+	IsGameMode            bool   `json:"isGameMode"`
+	ALLMEnabled           int    `json:"allmEnabled"`
+	FreeSyncEnabled       int    `json:"freesyncEnabled"`
+	HFREnabled            int    `json:"hfrEnabled"`
+	DSCEnabled            bool   `json:"dscEnabled"`
+	PixelEncoding         string `json:"pixelEncoding"`
+	ExtendedColorimetry   string `json:"extendedColormetry"`
 	AdditionalColorimetry string `json:"additionalColormetry"`
-	AVIContentType       string `json:"aviContentType"`
+	AVIContentType        string `json:"aviContentType"`
 }
 
 type lunaPictureSettingsResponse struct {
-	ReturnValue bool `json:"returnValue"`
-	Dimension   struct {
+	lunaReply
+	Dimension struct {
 		PictureMode  string `json:"pictureMode"`
 		DynamicRange string `json:"dynamicRange"`
 		Input        string `json:"input"`
@@ -198,12 +98,12 @@ type lunaPictureSettingsResponse struct {
 }
 
 type lunaOledUTTResponse struct {
-	ReturnValue  bool    `json:"returnValue"`
+	lunaReply
 	OledPanelUTT *uint64 `json:"oledPanelUTT"`
 }
 
 type lunaPixelRefresherResponse struct {
-	ReturnValue   bool    `json:"returnValue"`
+	lunaReply
 	OffrsCount    *uint64 `json:"offrsCount"`
 	OffrsLastTime *uint64 `json:"offrsLastTime"`
 	OffrsInterval *uint64 `json:"offrsInterval"`
@@ -213,13 +113,13 @@ type lunaPixelRefresherResponse struct {
 }
 
 type lunaPanelTemperatureResponse struct {
-	ReturnValue bool `json:"returnValue"`
-	TempMSB     *int `json:"tempMSB"`
-	TempLSB     *int `json:"tempLSB"`
+	lunaReply
+	TempMSB *int `json:"tempMSB"`
+	TempLSB *int `json:"tempLSB"`
 }
 
 type lunaAudioVolumeResponse struct {
-	ReturnValue  bool `json:"returnValue"`
+	lunaReply
 	VolumeStatus *struct {
 		Volume      *uint32 `json:"volume"`
 		MaxVolume   *uint32 `json:"maxVolume"`
@@ -229,15 +129,15 @@ type lunaAudioVolumeResponse struct {
 }
 
 type lunaDeviceInfoResponse struct {
-	ReturnValue     bool   `json:"returnValue"`
+	lunaReply
 	ModelName       string `json:"modelName"`
 	FirmwareVersion string `json:"firmwareVersion"`
 	SDKVersion      string `json:"sdkVersion"`
 }
 
 type lunaInputListResponse struct {
-	ReturnValue bool `json:"returnValue"`
-	Devices     []struct {
+	lunaReply
+	Devices []struct {
 		ID              string `json:"id"`
 		Label           string `json:"label"`
 		Port            uint32 `json:"port"`
@@ -248,178 +148,103 @@ type lunaInputListResponse struct {
 	} `json:"devices"`
 }
 
-// ParseProbeOutput parses the delimited stdout of the batched read-only luna-send command.
-func ParseProbeOutput(deviceName, host, rawOutput string, observedAt time.Time) (TelevisionStatus, error) {
+// ParseProbeOutput parses the delimited output of probeScript. A section that failed on the TV leaves its part of the
+// status empty.
+func ParseProbeOutput(deviceName, host, rawOutput string, observedAt time.Time) (*lgtvv1.TelevisionStatus, error) {
 	sections := splitProbeSections(rawOutput)
 	if len(sections) == 0 {
-		return TelevisionStatus{}, fmt.Errorf("lgtv probe output contained no recognized sections")
+		return nil, fmt.Errorf("lgtv probe output contained no recognized sections")
 	}
-
-	status := TelevisionStatus{
+	answered := false
+	decode := func(section string, reply interface{ succeeded() bool }) bool {
+		ok := json.Unmarshal([]byte(sections[section]), reply) == nil && reply.succeeded()
+		answered = answered || ok
+		return ok
+	}
+	status := &lgtvv1.TelevisionStatus{
 		DeviceName: deviceName,
 		Host:       host,
 		Reachable:  true,
-		PowerState: PowerStateUnknown,
-		ObservedAt: observedAt,
+		ObservedAt: timestamppb.New(observedAt),
 	}
 
-	parsedAnyValidJSON := false
+	var power lunaPowerResponse
+	if decode("power", &power) {
+		status.PowerStateRaw = strings.TrimSpace(power.State)
+		status.PowerState = normalizePowerState(status.PowerStateRaw)
+	}
+	var foreground lunaForegroundAppResponse
+	if decode("foreground", &foreground) {
+		status.ForegroundAppId = strings.TrimSpace(foreground.AppID)
+	}
+	var video lunaVideoOutputResponse
+	if decode("video", &video) {
+		if mainSink := findMainVideoSink(video.Video); mainSink != nil {
+			status.Video = decodeVideoOutputSignal(*mainSink)
+		}
+	}
+	var picture lunaPictureSettingsResponse
+	if decode("picture", &picture) {
+		status.Picture = decodePictureSettings(picture)
+	}
 
-	if body, ok := sections["power"]; ok && body != "" {
-		var resp lunaPowerResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue {
-			parsedAnyValidJSON = true
-			status.PowerStateRaw = strings.TrimSpace(resp.State)
-			status.PowerState = normalizePowerState(status.PowerStateRaw)
+	oled := &lgtvv1.OledPanelHealth{}
+	var usage lunaOledUTTResponse
+	if decode("oled_utt", &usage) {
+		oled.TotalUsageHours = usage.OledPanelUTT
+	}
+	var refreshes lunaPixelRefresherResponse
+	if decode("pixel_refresher", &refreshes) {
+		oled.ShortRefreshCount = refreshes.OffrsCount
+		oled.ShortRefreshLastHours = refreshes.OffrsLastTime
+		oled.ShortRefreshIntervalHours = refreshes.OffrsInterval
+		oled.LongRefreshCount = refreshes.JBCount
+		oled.LongRefreshLastHours = refreshes.JBLastTime
+		oled.LongRefreshIntervalHours = refreshes.JBInterval
+	}
+	var temperature lunaPanelTemperatureResponse
+	if decode("panel_temp", &temperature) && temperature.TempMSB != nil && temperature.TempLSB != nil {
+		// webOS eplmanager formats panel temperature as "%d.%02d" from tempMSB and tempLSB.
+		celsius := float64(*temperature.TempMSB) + float64(*temperature.TempLSB)/100.0
+		oled.PanelTemperatureCelsius = &celsius
+	}
+	if proto.Size(oled) > 0 { // a TV without an OLED panel has none of these
+		status.Oled = oled
+	}
+
+	var audio lunaAudioVolumeResponse
+	if decode("audio", &audio) && audio.VolumeStatus != nil {
+		status.Audio = &lgtvv1.AudioOutputStatus{
+			Volume:      audio.VolumeStatus.Volume,
+			MaxVolume:   audio.VolumeStatus.MaxVolume,
+			Muted:       audio.VolumeStatus.MuteStatus,
+			SoundOutput: strings.TrimSpace(audio.VolumeStatus.SoundOutput),
+		}
+	}
+	var device lunaDeviceInfoResponse
+	if decode("device_info", &device) {
+		status.ModelName = strings.TrimSpace(device.ModelName)
+		status.FirmwareVersion = strings.TrimSpace(device.FirmwareVersion)
+		status.SdkVersion = strings.TrimSpace(device.SDKVersion)
+	}
+	var inputs lunaInputListResponse
+	if decode("inputs", &inputs) {
+		for _, input := range inputs.Devices {
+			status.Inputs = append(status.Inputs, &lgtvv1.ExternalInputPort{
+				Id:            strings.TrimSpace(input.ID),
+				Label:         strings.TrimSpace(input.Label),
+				Port:          input.Port,
+				AppId:         strings.TrimSpace(input.AppID),
+				Connected:     input.Connected,
+				SignalPresent: input.HDMISignalExist,
+				Active:        input.Activate,
+			})
 		}
 	}
 
-	if body, ok := sections["foreground"]; ok && body != "" {
-		var resp lunaForegroundAppResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue {
-			parsedAnyValidJSON = true
-			status.ForegroundAppID = strings.TrimSpace(resp.AppID)
-		}
+	if !answered {
+		return nil, fmt.Errorf("lgtv probe returned no valid luna-send JSON payloads")
 	}
-
-	if body, ok := sections["video"]; ok && body != "" {
-		var resp lunaVideoOutputResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue {
-			parsedAnyValidJSON = true
-			if mainSink := findMainVideoSink(resp.Video); mainSink != nil {
-				status.Video = decodeVideoOutputSignal(*mainSink)
-			}
-		}
-	}
-
-	if body, ok := sections["picture"]; ok && body != "" {
-		var resp lunaPictureSettingsResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue {
-			parsedAnyValidJSON = true
-			status.Picture = decodePictureSettings(resp)
-		}
-	}
-
-	oled := &OledPanelHealth{}
-	hasOLED := false
-
-	if body, ok := sections["oled_utt"]; ok && body != "" {
-		var resp lunaOledUTTResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue && resp.OledPanelUTT != nil {
-			parsedAnyValidJSON = true
-			v := *resp.OledPanelUTT
-			oled.TotalUsageHours = &v
-			hasOLED = true
-		}
-	}
-
-	if body, ok := sections["pixel_refresher"]; ok && body != "" {
-		var resp lunaPixelRefresherResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue {
-			parsedAnyValidJSON = true
-			if resp.OffrsCount != nil {
-				v := *resp.OffrsCount
-				oled.ShortRefreshCount = &v
-				hasOLED = true
-			}
-			if resp.OffrsLastTime != nil {
-				v := *resp.OffrsLastTime
-				oled.ShortRefreshLastHours = &v
-				hasOLED = true
-			}
-			if resp.OffrsInterval != nil {
-				v := *resp.OffrsInterval
-				oled.ShortRefreshIntervalHrs = &v
-				hasOLED = true
-			}
-			if resp.JBCount != nil {
-				v := *resp.JBCount
-				oled.LongRefreshCount = &v
-				hasOLED = true
-			}
-			if resp.JBLastTime != nil {
-				v := *resp.JBLastTime
-				oled.LongRefreshLastHours = &v
-				hasOLED = true
-			}
-			if resp.JBInterval != nil {
-				v := *resp.JBInterval
-				oled.LongRefreshIntervalHours = &v
-				hasOLED = true
-			}
-		}
-	}
-
-	if body, ok := sections["panel_temp"]; ok && body != "" {
-		var resp lunaPanelTemperatureResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue && resp.TempMSB != nil && resp.TempLSB != nil {
-			parsedAnyValidJSON = true
-			// webOS eplmanager formats panel temperature as "%d.%02d" from tempMSB and tempLSB.
-			tempC := float64(*resp.TempMSB) + float64(*resp.TempLSB)/100.0
-			oled.PanelTemperatureCelsius = &tempC
-			hasOLED = true
-		}
-	}
-
-	if hasOLED {
-		status.OLED = oled
-	}
-
-	if body, ok := sections["audio"]; ok && body != "" {
-		var resp lunaAudioVolumeResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue && resp.VolumeStatus != nil {
-			parsedAnyValidJSON = true
-			audio := &AudioOutputStatus{
-				SoundOutput: strings.TrimSpace(resp.VolumeStatus.SoundOutput),
-			}
-			if resp.VolumeStatus.Volume != nil {
-				v := *resp.VolumeStatus.Volume
-				audio.Volume = &v
-			}
-			if resp.VolumeStatus.MaxVolume != nil {
-				v := *resp.VolumeStatus.MaxVolume
-				audio.MaxVolume = &v
-			}
-			if resp.VolumeStatus.MuteStatus != nil {
-				v := *resp.VolumeStatus.MuteStatus
-				audio.Muted = &v
-			}
-			status.Audio = audio
-		}
-	}
-
-	if body, ok := sections["device_info"]; ok && body != "" {
-		var resp lunaDeviceInfoResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue {
-			parsedAnyValidJSON = true
-			status.ModelName = strings.TrimSpace(resp.ModelName)
-			status.FirmwareVersion = strings.TrimSpace(resp.FirmwareVersion)
-			status.SDKVersion = strings.TrimSpace(resp.SDKVersion)
-		}
-	}
-
-	if body, ok := sections["inputs"]; ok && body != "" {
-		var resp lunaInputListResponse
-		if err := json.Unmarshal([]byte(body), &resp); err == nil && resp.ReturnValue {
-			parsedAnyValidJSON = true
-			for _, dev := range resp.Devices {
-				status.Inputs = append(status.Inputs, ExternalInputPort{
-					ID:            strings.TrimSpace(dev.ID),
-					Label:         strings.TrimSpace(dev.Label),
-					Port:          dev.Port,
-					AppID:         strings.TrimSpace(dev.AppID),
-					Connected:     dev.Connected,
-					SignalPresent: dev.HDMISignalExist,
-					Active:        dev.Activate,
-				})
-			}
-		}
-	}
-
-	if !parsedAnyValidJSON {
-		return TelevisionStatus{}, fmt.Errorf("lgtv probe returned no valid luna-send JSON payloads")
-	}
-
 	return status, nil
 }
 
@@ -469,20 +294,20 @@ func extractFirstJSONObject(s string) string {
 	return strings.TrimSpace(trimmed[start : end+1])
 }
 
-func normalizePowerState(raw string) PowerState {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "active":
-		return PowerStateActive
+func normalizePowerState(raw string) lgtvv1.TelevisionPowerState {
+	switch strings.ToLower(raw) {
+	case "active", "screen saver": // the panel is lit during a screen saver
+		return lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_ACTIVE
 	case "screen off", "screenoff":
-		return PowerStateScreenOff
+		return lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_SCREEN_OFF
 	case "active standby", "activestandby":
-		return PowerStateActiveStandby
+		return lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_ACTIVE_STANDBY
 	case "suspend":
-		return PowerStateSuspend
+		return lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_SUSPEND
 	case "off", "power off":
-		return PowerStateOff
+		return lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_OFF
 	default:
-		return PowerStateUnknown
+		return lgtvv1.TelevisionPowerState_TELEVISION_POWER_STATE_UNSPECIFIED
 	}
 }
 
@@ -498,11 +323,11 @@ func findMainVideoSink(sinks []lunaVideoSinkStatus) *lunaVideoSinkStatus {
 	return nil
 }
 
-func decodeVideoOutputSignal(sink lunaVideoSinkStatus) *VideoOutputSignal {
-	sig := &VideoOutputSignal{
+func decodeVideoOutputSignal(sink lunaVideoSinkStatus) *lgtvv1.VideoOutputSignal {
+	signal := &lgtvv1.VideoOutputSignal{
 		Connected:   sink.Connected,
 		Sink:        strings.TrimSpace(sink.Sink),
-		AppID:       strings.TrimSpace(sink.AppID),
+		AppId:       strings.TrimSpace(sink.AppID),
 		Source:      strings.TrimSpace(sink.ConnectedSource),
 		ContentType: strings.TrimSpace(sink.ContentType),
 		Width:       sink.Width,
@@ -511,24 +336,20 @@ func decodeVideoOutputSignal(sink lunaVideoSinkStatus) *VideoOutputSignal {
 		ScanType:    strings.TrimSpace(sink.ScanType),
 		Muted:       sink.Muted,
 	}
-	if sink.VideoInfo != nil {
-		sig.HDRType = normalizeHDRType(sink.VideoInfo.HDRType)
-		sig.GameMode = sink.VideoInfo.IsGameMode
-		sig.ALLMEnabled = sink.VideoInfo.ALLMEnabled != 0
-		sig.FreeSyncEnabled = sink.VideoInfo.FreeSyncEnabled != 0
-		sig.HFREnabled = sink.VideoInfo.HFREnabled != 0
-		sig.DSCEnabled = sink.VideoInfo.DSCEnabled
-		sig.PixelEncoding = strings.TrimSpace(sink.VideoInfo.PixelEncoding)
-		sig.AVIContentType = strings.TrimSpace(sink.VideoInfo.AVIContentType)
-		if sink.VideoInfo.ExtendedColorimetry != "" {
-			sig.Colorimetry = strings.TrimSpace(sink.VideoInfo.ExtendedColorimetry)
-		} else {
-			sig.Colorimetry = strings.TrimSpace(sink.VideoInfo.AdditionalColorimetry)
-		}
-	} else {
-		sig.HDRType = "SDR"
+	info := sink.VideoInfo
+	if info == nil {
+		return signal
 	}
-	return sig
+	signal.HdrType = normalizeHDRType(info.HDRType)
+	signal.GameMode = &info.IsGameMode
+	signal.AllmEnabled = proto.Bool(info.ALLMEnabled != 0)
+	signal.FreesyncEnabled = proto.Bool(info.FreeSyncEnabled != 0)
+	signal.HfrEnabled = proto.Bool(info.HFREnabled != 0)
+	signal.DscEnabled = &info.DSCEnabled
+	signal.PixelEncoding = strings.TrimSpace(info.PixelEncoding)
+	signal.AviContentType = strings.TrimSpace(info.AVIContentType)
+	signal.Colorimetry = strings.TrimSpace(cmp.Or(info.ExtendedColorimetry, info.AdditionalColorimetry))
+	return signal
 }
 
 func normalizeHDRType(raw string) string {
@@ -539,12 +360,12 @@ func normalizeHDRType(raw string) string {
 	return trimmed
 }
 
-func decodePictureSettings(resp lunaPictureSettingsResponse) *PictureSettings {
+func decodePictureSettings(resp lunaPictureSettingsResponse) *lgtvv1.PictureSettings {
 	mode := strings.TrimSpace(resp.Settings.PictureMode)
 	if mode == "" {
 		mode = strings.TrimSpace(resp.Dimension.PictureMode)
 	}
-	return &PictureSettings{
+	return &lgtvv1.PictureSettings{
 		PictureMode:           mode,
 		DynamicRange:          strings.TrimSpace(resp.Dimension.DynamicRange),
 		Input:                 strings.TrimSpace(resp.Dimension.Input),
@@ -555,41 +376,22 @@ func decodePictureSettings(resp lunaPictureSettingsResponse) *PictureSettings {
 		ColorTemperature:      parseFlexibleInt32(resp.Settings.ColorTemperature),
 		ColorGamut:            strings.TrimSpace(resp.Settings.ColorGamut),
 		EnergySaving:          strings.TrimSpace(resp.Settings.EnergySaving),
-		HDRDynamicToneMapping: strings.TrimSpace(resp.Settings.HDRDynamicToneMapping),
+		HdrDynamicToneMapping: strings.TrimSpace(resp.Settings.HDRDynamicToneMapping),
 	}
 }
 
+// parseFlexibleInt32 reads a setting that webOS sends as a number or as text. Some models give the colour temperature
+// as "W50" (warm, positive) or "C20" (cool, negative).
 func parseFlexibleInt32(raw json.RawMessage) *int32 {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	text := strings.ToUpper(strings.TrimSpace(strings.Trim(string(raw), `"`)))
+	digits := strings.TrimPrefix(strings.TrimPrefix(text, "W"), "C")
+	parsed, err := strconv.ParseInt(digits, 10, 32)
+	if err != nil {
 		return nil
 	}
-	var asInt int32
-	if err := json.Unmarshal(raw, &asInt); err == nil {
-		return &asInt
+	value := int32(parsed)
+	if strings.HasPrefix(text, "C") {
+		value = -value
 	}
-	var asStr string
-	if err := json.Unmarshal(raw, &asStr); err == nil {
-		cleaned := strings.TrimSpace(asStr)
-		// webOS colorTemperature uses strings like "0", "W50", "C20" depending on model/firmware.
-		if parsed, err := strconv.ParseInt(cleaned, 10, 32); err == nil {
-			v := int32(parsed)
-			return &v
-		}
-		if len(cleaned) > 1 {
-			switch cleaned[0] {
-			case 'W', 'w':
-				if parsed, err := strconv.ParseInt(cleaned[1:], 10, 32); err == nil {
-					v := int32(parsed)
-					return &v
-				}
-			case 'C', 'c':
-				if parsed, err := strconv.ParseInt(cleaned[1:], 10, 32); err == nil {
-					v := -int32(parsed)
-					return &v
-				}
-			}
-		}
-	}
-	return nil
+	return &value
 }
