@@ -20,17 +20,23 @@ Outside roller shutters, each driven by a Shelly 2PM Gen3 relay running the comm
 Example: `gohome-cli call gohome.plugins.shelly.v1.ShellyService/ListCovers`
 
 ## State
-Metrics (Prometheus), each labelled `device_id` and `name`:
+Metrics (Prometheus), each labelled `device_id` and `name`. Booleans are 0/1, and a reading the relay omits is absent:
 - `gohome_shelly_scrape_success` (1 read OK, 0 failed)
 - `gohome_shelly_last_success_timestamp_seconds`
 - `gohome_shelly_cover_position_percent`
 - `gohome_shelly_cover_target_position_percent`
 - `gohome_shelly_cover_moving`
 - `gohome_shelly_cover_calibrated`
+- `gohome_shelly_cover_state`: 1, with the firmware's state word in an extra `state` label
+- `gohome_shelly_cover_calibration_travel_seconds`, `gohome_shelly_cover_calibration_power_watts`: measured during calibration and stored, never live consumption
 - `gohome_shelly_device_temperature_celsius`
-- `gohome_shelly_wifi_rssi_dbm`
+- `gohome_shelly_overheat`, `gohome_shelly_failsafe`, `gohome_shelly_uptime_seconds`
+- `gohome_shelly_ota_progress_percent`: -1 means no update
+- `gohome_shelly_wifi_connected`, `gohome_shelly_wifi_connecting`, `gohome_shelly_wifi_rssi_dbm`
+- `gohome_shelly_homekit_running`, `gohome_shelly_homekit_paired`, `gohome_shelly_homekit_connections`, `gohome_shelly_homekit_pending_connections`
+- `gohome_shelly_ram_size_bytes`, `gohome_shelly_ram_free_bytes`, `gohome_shelly_ram_min_free_bytes`, `gohome_shelly_filesystem_size_bytes`, `gohome_shelly_filesystem_free_bytes`: from `Sys.GetInfo`
 
-When a read fails, only `scrape_success` (0) and the last success time are emitted for that relay. Position and the rest are absent, never the previous value.
+All these readings are also on `Cover`. When `Shelly.GetInfoExt` fails, only `scrape_success` (0) and the last success time are emitted for that relay, never the previous values. When only `Sys.GetInfo` fails, `scrape_success` is also 0 and the memory and filesystem readings are absent, but the rest stays; the RPC says so in `system_read_error`.
 
 ## Errors
 - `request ...: dial tcp ...`: relay unreachable (off, out of Wi-Fi range, or its address changed).
@@ -56,32 +62,13 @@ SHELLY_LIVE_ADDRESS=192.0.2.30 SHELLY_LIVE_DEVICE_ID=Shelly2PMG3-AAAAAAAAAAAA SH
   devenv shell -- go test ./plugins/shelly -run TestLiveSourceFailureRemovesReadings -v -count=1
 ```
 
-## API coverage
+## What is left out
 
-Written by AI on 2026.11.08 by model gpt-6-astra.
+Written by AI on 2026.11.08 by model gpt-6-astra. Revised on 2026.12.25 by model claude opus 5.6.
 
-| What the API gives | Exported before | Exported now | Left out and why |
-| --- | --- | --- | --- |
-| Cover position, target, movement, calibration | Metrics and RPC | Same | — |
-| Firmware state word | RPC | `gohome_shelly_cover_state{device_id,name,state}=1` and RPC | — |
-| Calibration travel time and motor power | Dropped | `cover_calibration_travel_seconds`, `cover_calibration_power_watts` | Stored calibration measurements, never live consumption |
-| Overheat, failsafe, uptime | Dropped | `overheat`, `failsafe`, `uptime_seconds` | — |
-| HomeKit running, paired, active/pending connections | Dropped | `homekit_running`, `homekit_paired`, `homekit_connections`, `homekit_pending_connections` | — |
-| Wi-Fi connecting/connected and RSSI | RSSI only | `wifi_connecting`, `wifi_connected`, `wifi_rssi_dbm` | — |
-| Temperature, OTA progress | Temperature only | `device_temperature_celsius`, `ota_progress_percent` | OTA -1 means idle |
-| Network credentials, addresses, settings and firmware identity | Not exported | Not exported | Credentials are private; settings/identity are not measurements |
-| Historical positions or energy | None | None | GetInfoExt has no timestamped history |
+- Network credentials, addresses, settings and firmware identity: credentials are private and the rest are not measurements.
+  `GetWifiConfig`, `Config.Get`, filesystem reads and `GetDebugInfo` expose those, not more readings.
+- History: `RPC.List` shows no history method, and calibration values carry no time, so nothing can be backfilled.
 
-Metric suffixes above have prefix `gohome_shelly_` and labels `{device_id,name}`.
-Booleans are 0/1; counts and uptime retain the firmware's units. Optional fields
-are absent when the response omits them. All these readings are also on `Cover`.
-One GetInfoExt and one Sys.GetInfo per relay per scrape; no control calls.
-Sys.GetInfo also exports `ram_size_bytes`, `ram_free_bytes`, `ram_min_free_bytes`,
-`filesystem_size_bytes` and `filesystem_free_bytes`, with the same prefix and labels.
-A failed system read leaves these absent, sets scrape_success to 0 and leaves
-the independently read cover values intact. RPC reports `system_read_error`.
-RPC.List on the firmware exposes no history method. Calibration values have no
-measurement timestamp, so cannot be backfilled. GetDebugInfo is a diagnostic
-text dump; GetWifiConfig/Config.Get and filesystem reads expose configuration
-and credentials, not additional house readings. Source contract:
+One `GetInfoExt` and one `Sys.GetInfo` per relay per scrape; no control calls. Source contract:
 https://github.com/mongoose-os-apps/shelly-homekit (window-covering and RPC code).

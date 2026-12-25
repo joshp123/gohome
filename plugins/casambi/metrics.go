@@ -26,9 +26,9 @@ var (
 	lightColourSettingDesc = prometheus.NewDesc("gohome_casambi_light_colour_setting", "Driver RGB channel setting 0 to 255, including when colour LEDs are dark; not emitted colour", []string{"light_id", "name", "channel"}, nil)
 	sceneAvailableDesc     = prometheus.NewDesc("gohome_casambi_scene_available", "Configured scene exists and Bluetooth is connected", []string{"scene_id", "name"}, nil)
 	scrapeSuccessDesc      = prometheus.NewDesc("gohome_casambi_scrape_success",
-		"gohome read the lights and switches (1): the bridge answered and holds a Bluetooth session. Otherwise 0", nil, nil)
+		"gohome read the lights, switches and scenes (1): the bridge answered and holds a Bluetooth session. Otherwise 0", nil, nil)
 	lastSuccessDesc = prometheus.NewDesc("gohome_casambi_last_success_timestamp_seconds",
-		"When gohome last read the lights and switches successfully (epoch seconds)", nil, nil)
+		"When gohome last read the lights, switches and scenes successfully (epoch seconds)", nil, nil)
 	bluetoothConnectedDesc = prometheus.NewDesc("gohome_casambi_bluetooth_connected",
 		"The bridge holds an authenticated Bluetooth session to the Casambi network (1) or not (0)", nil, nil)
 

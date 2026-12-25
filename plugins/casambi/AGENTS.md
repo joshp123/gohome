@@ -71,8 +71,8 @@ not reach the bridge.
 
 ## State
 Metrics (Prometheus):
-- `gohome_casambi_scrape_success`: 1 when the bridge answered both reads and
-  held its Bluetooth session; 0 otherwise.
+- `gohome_casambi_scrape_success`: 1 when the bridge answered all three reads
+  (lights, switches, scenes) and held its Bluetooth session; 0 otherwise.
 - `gohome_casambi_last_success_timestamp_seconds`
 - `gohome_casambi_bluetooth_connected`: present whenever the bridge answered.
 - `gohome_casambi_light_online{light_id,name}`
@@ -83,6 +83,10 @@ Metrics (Prometheus):
   `#rrggbb`, the colour of the light at full brightness. One series per light
   at a time; a new one starts when the colour changes.
 - `gohome_casambi_light_overheat_indicator{light_id,name}`: online lights whose driver has one.
+- `gohome_casambi_light_dimmer_raw{light_id,name}`: driver setting, 0–255.
+- `gohome_casambi_light_white_colour_balance_raw{light_id,name}`: mixer, 0–63.
+- `gohome_casambi_light_colour_setting{light_id,name,channel}`: RGB channel setting,
+  each 0–255, `channel` red/green/blue.
 - `gohome_casambi_light_last_report_timestamp_seconds{light_id,name}`
 - `gohome_casambi_switch_online{switch_id,name}`
 - `gohome_casambi_switch_battery_level{switch_id,name}`: once the switch has reported.
@@ -94,6 +98,12 @@ Metrics (Prometheus):
   `not configured` (a button the configuration does not list).
 - `gohome_casambi_switch_button_last_press_timestamp_seconds{switch_id,name,button,action}`:
   once the button has been pressed.
+- `gohome_casambi_scene_available{scene_id,name}`: 0/1 availability. An available scene is not
+  necessarily active.
+
+The three raw driver settings are present for online lights even while they are off: they
+are retained settings, not emitted light. The colour LEDs can be dark while their setting
+is coloured. Use `light_colour_info` for the light's visible colour.
 
 When the bridge is unreachable or has no Bluetooth session, no light or switch
 values are emitted: old state is never presented as current.
@@ -114,32 +124,15 @@ casambi {
 Nix: `services.gohome.plugins.casambi.bridgeAddress`. The bridge serves the API
 only when its own configuration enables it.
 
-## API coverage
+## What is left out
 
-Written by AI on 2026.11.08 by model gpt-6-astra.
+Written by AI on 2026.11.08 by model gpt-6-astra. Revised on 2026.12.25 by model claude opus 5.6.
 
-| What the API gives | Exported before | Exported now | Left out and why |
-| --- | --- | --- | --- |
-| Light on/off, online, brightness, output colour, overheat, report time | Metrics and RPC | Same | — |
-| Driver dimmer setting, RGB setting, RGB/white mixer | Bridge discarded raw settings after computing output colour | Optional RPC fields and raw-setting metrics | Raw settings are not the emitted colour or brightness |
-| Switch battery, online, report time, button counters/action/last press | Metrics and RPC | Same | — |
-| Switch/button configuration and target membership | RPC | Same | Configuration stays in RPC, not duplicated as measurements |
-| Scene availability | RPC | Metric and RPC | Scene availability does not mean a scene is active |
-| Last 100 observed presses and light changes | ListSwitchPresses | Same | Event records stay in RPC, not unbounded time-series labels |
-| Timestamped historical readings | No device archive; bridge's bounded press buffer only | Same | Empty buffer at audit; nothing to backfill |
-| Fixture identities, revision, network keys, cached configuration | Internal metadata | Same | Static configuration/protocol data, not measurements; keys must remain private |
+- Switch and button configuration and target membership are in the RPCs only.
+- The last 100 observed presses and light changes are in `ListSwitchPresses`: events, not time series.
+- There are no timestamped historical readings: the bridge keeps only its press buffer.
+- Fixture identities, revision, network keys and cached configuration are not measurements, and keys must remain private.
 
-New metrics:
-- `gohome_casambi_scene_available{scene_id,name}`: 0/1 availability, never activation.
-- `gohome_casambi_light_dimmer_raw{light_id,name}`: driver setting, 0–255.
-- `gohome_casambi_light_white_colour_balance_raw{light_id,name}`: mixer, 0–63.
-- `gohome_casambi_light_colour_setting{light_id,name,channel}`: RGB channel setting,
-  each 0–255, `channel` red/green/blue. These LEDs can be dark even when the stored
-  setting is coloured. Use `light_colour_info` for the light's visible colour.
-
-Raw driver settings are present for online lights even while off, because they
-are retained settings, not emitted light. They require the bridge to serve the
-optional fields; an older bridge omits them rather than fabricating zero.
 Three read-only bridge RPCs per scrape; no extra Bluetooth or cloud calls.
 
 Fixture controls are defined by Casambi at `https://api.casambi.com/fixture/<type>`.

@@ -55,10 +55,10 @@ func TestLightValuesOnlyWhileTheBridgeHasCurrentState(t *testing.T) {
 	connected := &casambiv1.ListLightsResponse{BluetoothConnected: true, Lights: []*casambiv1.Light{
 		{Id: "kitchen", Name: "Spotlights", Online: true, On: proto.Bool(true), BrightnessPercent: proto.Uint32(80),
 			Colour: &casambiv1.Colour{Red: 255, Green: 230, Blue: 208}, LastReportTime: reported},
-		{Id: "strip", Name: "Front LED Strip", Online: true, On: proto.Bool(true), BrightnessPercent: proto.Uint32(50),
+		{Id: "strip", Name: "Example Strip 1", Online: true, On: proto.Bool(true), BrightnessPercent: proto.Uint32(50),
 			Colour: &casambiv1.Colour{Red: 194, Green: 255, Blue: 169}, LastReportTime: reported},
 		// No white colour temperature configured: the bridge sends no colour.
-		{Id: "rear-strip", Name: "Rear LED Strip", Online: true, On: proto.Bool(true), BrightnessPercent: proto.Uint32(100), LastReportTime: reported},
+		{Id: "strip-2", Name: "Example Strip 2", Online: true, On: proto.Bool(true), BrightnessPercent: proto.Uint32(100), LastReportTime: reported},
 		{Id: "table", Name: "Table Lamp", Online: true, On: proto.Bool(false), DimmerRaw: proto.Uint32(255), OverheatIndicator: proto.Uint32(0), LastReportTime: reported},
 		{Id: "sofa", Name: "Floor Lamp", Online: false, On: proto.Bool(true), BrightnessPercent: proto.Uint32(64), OverheatIndicator: proto.Uint32(1), LastReportTime: reported},
 		{Id: "unreported", Name: "Unreported"},
@@ -87,15 +87,7 @@ func TestLightValuesOnlyWhileTheBridgeHasCurrentState(t *testing.T) {
 	}
 
 	bridge := &recordedBridge{}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := grpc.NewServer()
-	casambiv1.RegisterCasambiServiceServer(server, bridge)
-	go server.Serve(listener)
-	t.Cleanup(server.Stop)
-	client, err := NewBridgeClient(listener.Addr().String())
+	client, err := NewBridgeClient(serve(t, func(server *grpc.Server) { casambiv1.RegisterCasambiServiceServer(server, bridge) }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,29 +95,29 @@ func TestLightValuesOnlyWhileTheBridgeHasCurrentState(t *testing.T) {
 	metrics := core.MetricsRegistry(plugins)
 
 	connectedLights := map[string]float64{
-		"gohome_casambi_light_dimmer_raw{table}":                         255,
-		"gohome_casambi_bluetooth_connected":                             1,
-		"gohome_casambi_light_online{kitchen}":                           1,
-		"gohome_casambi_light_on{kitchen}":                               1,
-		"gohome_casambi_light_brightness_percent{kitchen}":               80,
-		"gohome_casambi_light_colour_info{kitchen,#ffe6d0}":              1,
-		"gohome_casambi_light_last_report_timestamp_seconds{kitchen}":    1794013890,
-		"gohome_casambi_light_online{strip}":                             1,
-		"gohome_casambi_light_on{strip}":                                 1,
-		"gohome_casambi_light_brightness_percent{strip}":                 50,
-		"gohome_casambi_light_colour_info{strip,#c2ffa9}":                1,
-		"gohome_casambi_light_online{rear-strip}":                        1,
-		"gohome_casambi_light_on{rear-strip}":                            1,
-		"gohome_casambi_light_brightness_percent{rear-strip}":            100,
-		"gohome_casambi_light_last_report_timestamp_seconds{rear-strip}": 1794013890,
-		"gohome_casambi_light_last_report_timestamp_seconds{strip}":      1794013890,
-		"gohome_casambi_light_online{table}":                             1,
-		"gohome_casambi_light_on{table}":                                 0,
-		"gohome_casambi_light_overheat_indicator{table}":                 0,
-		"gohome_casambi_light_last_report_timestamp_seconds{table}":      1794013890,
-		"gohome_casambi_light_online{sofa}":                              0,
-		"gohome_casambi_light_last_report_timestamp_seconds{sofa}":       1794013890,
-		"gohome_casambi_light_online{unreported}":                        0,
+		"gohome_casambi_light_dimmer_raw{table}":                      255,
+		"gohome_casambi_bluetooth_connected":                          1,
+		"gohome_casambi_light_online{kitchen}":                        1,
+		"gohome_casambi_light_on{kitchen}":                            1,
+		"gohome_casambi_light_brightness_percent{kitchen}":            80,
+		"gohome_casambi_light_colour_info{kitchen,#ffe6d0}":           1,
+		"gohome_casambi_light_last_report_timestamp_seconds{kitchen}": 1794013890,
+		"gohome_casambi_light_online{strip}":                          1,
+		"gohome_casambi_light_on{strip}":                              1,
+		"gohome_casambi_light_brightness_percent{strip}":              50,
+		"gohome_casambi_light_colour_info{strip,#c2ffa9}":             1,
+		"gohome_casambi_light_online{strip-2}":                        1,
+		"gohome_casambi_light_on{strip-2}":                            1,
+		"gohome_casambi_light_brightness_percent{strip-2}":            100,
+		"gohome_casambi_light_last_report_timestamp_seconds{strip-2}": 1794013890,
+		"gohome_casambi_light_last_report_timestamp_seconds{strip}":   1794013890,
+		"gohome_casambi_light_online{table}":                          1,
+		"gohome_casambi_light_on{table}":                              0,
+		"gohome_casambi_light_overheat_indicator{table}":              0,
+		"gohome_casambi_light_last_report_timestamp_seconds{table}":   1794013890,
+		"gohome_casambi_light_online{sofa}":                           0,
+		"gohome_casambi_light_last_report_timestamp_seconds{sofa}":    1794013890,
+		"gohome_casambi_light_online{unreported}":                     0,
 	}
 	withSwitches := map[string]float64{
 		"gohome_casambi_scrape_success":                                                    1,
@@ -135,7 +127,7 @@ func TestLightValuesOnlyWhileTheBridgeHasCurrentState(t *testing.T) {
 		"gohome_casambi_switch_button_presses_total{hall,1,group Kitchen}":                 0,
 		"gohome_casambi_switch_button_presses_total{hall,2,scene Evening}":                 3,
 		"gohome_casambi_switch_button_last_press_timestamp_seconds{hall,2,scene Evening}":  1794013900,
-		"gohome_casambi_switch_button_presses_total{hall,3,light Floor Lamp}":                    0,
+		"gohome_casambi_switch_button_presses_total{hall,3,light Floor Lamp}":              0,
 		"gohome_casambi_switch_button_presses_total{hall,4,none}":                          0,
 		"gohome_casambi_switch_button_presses_total{hall,6,not configured}":                1,
 		"gohome_casambi_switch_button_last_press_timestamp_seconds{hall,6,not configured}": 1794013900,
@@ -239,7 +231,7 @@ func serve(t *testing.T, register func(*grpc.Server)) string {
 	return listener.Addr().String()
 }
 
-// Opt-in: reads a running light bridge (ListLights only).
+// Opt-in: reads a running light bridge (ListLights, ListSwitches and ListScenes).
 func TestLiveBridge(t *testing.T) {
 	address := os.Getenv("CASAMBI_LIVE_BRIDGE")
 	if address == "" {

@@ -46,8 +46,9 @@ var (
 	wifiRssiDesc          = coverDesc("wifi_rssi_dbm", "Relay Wi-Fi signal strength (dBm)")
 )
 
-// MetricsCollector reads every relay at scrape time. A failed read emits only
-// scrape_success=0 and the last success time: never the previous state.
+// MetricsCollector reads every relay at scrape time and never repeats an earlier reading. A failed Shelly.GetInfoExt
+// leaves only scrape_success=0 and the last success time. A failed Sys.GetInfo also sets scrape_success=0, but the
+// cover's own values stay.
 type MetricsCollector struct {
 	client *Client
 

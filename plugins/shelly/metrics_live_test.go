@@ -10,7 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// This opt-in probe reads a real relay (Shelly.GetInfoExt only), then an
+// This opt-in probe reads a real relay (Shelly.GetInfoExt and Sys.GetInfo), then an
 // unreachable address, then the real relay under the wrong device ID.
 func TestLiveSourceFailureRemovesReadings(t *testing.T) {
 	liveAddress, deviceID, downAddress := os.Getenv("SHELLY_LIVE_ADDRESS"), os.Getenv("SHELLY_LIVE_DEVICE_ID"), os.Getenv("SHELLY_DOWN_ADDRESS")

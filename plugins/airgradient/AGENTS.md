@@ -52,7 +52,7 @@ Metrics (Prometheus):
 - `gohome_airgradient_tvoc_raw`
 - `gohome_airgradient_nox_index`
 - `gohome_airgradient_nox_raw`
-- `gohome_airgradient_boot_count`
+- `gohome_airgradient_boot_count`: measurement cycles, not restarts
 - `gohome_airgradient_satellite_temperature_celsius{satellite_id}`
 - `gohome_airgradient_satellite_humidity_percent{satellite_id}`
 - `gohome_airgradient_satellite_wifi_rssi_dbm{satellite_id}`
@@ -74,31 +74,14 @@ airgradient {
 }
 ```
 
-## Historical data integrity
+## What is left out
 
-Written by AI on 2026.11.06 by model gpt-6-astra.
+Written by AI on 2026.11.08 by model gpt-6-astra. Revised on 2026.12.25 by model claude opus 5.6.
 
+`/measures/current` is covered in full for firmware 3.7.0
+([local API](https://github.com/airgradienthq/arduino/blob/master/docs/local-server.md)).
 
-
-## API coverage audit
-
-Written by AI on 2026.11.08 by model gpt-6-astra.
-
-Compared firmware 3.7.0 live `/measures/current` and `/metrics` with the
-[manufacturer local API](https://github.com/airgradienthq/arduino/blob/master/docs/local-server.md).
-
-| What the API gives | Exported before | Exported now | Left out and why |
-|---|---|---|---|
-| CO₂, particulate mass and counts, temperature, humidity, compensated readings, VOC/NOx indices and raw signals, Wi-Fi signal | All fields | All fields | None |
-| Measurement cycle count (`boot`, `bootCount`) | `boot_count` | Same | Duplicate `boot` alias; this counts measurement cycles, not restarts |
-| Serial, model, firmware, LED mode | Info metric | Same | None |
-| Cloud configuration fetch and upload health | `config_ok`, `post_ok` | Same, absent when missing | None |
-| OpenMetrics sensor values | JSON measurements; raw `GetMetrics` RPC | Same | Duplicate measurements with different rounding; do not mix with JSON readings |
-| Configuration | Raw `GetConfig` RPC | Same | Display, calibration and network configuration are not measurements |
-| Satellites | Temperature, humidity, signal strength | Same | None present in the live response |
-| Local history | No endpoint documented | None | Local API exposes current readings only; cloud history requires separate cloud credentials |
-
-
-The live collector probe also passed the reachable → unreachable → reachable
-sequence: readings disappeared on failure and returned on recovery, with no
-false advance of the last-success timestamp.
+- The device's OpenMetrics page repeats the same measurements with different rounding. Only `config_ok` and `post_ok` come from
+  there; do not mix its other values with the JSON readings.
+- Display, calibration and network configuration are in `GetConfig`: they are not measurements.
+- The local API has current readings only. Cloud history needs separate cloud credentials.

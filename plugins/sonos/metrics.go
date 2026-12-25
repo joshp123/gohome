@@ -24,7 +24,7 @@ var (
 	lastSuccessDesc = prometheus.NewDesc("gohome_sonos_last_success_timestamp_seconds",
 		"Time of the last fully successful read (epoch seconds)", nil, nil)
 	zoneReachableDesc = prometheus.NewDesc("gohome_sonos_zone_reachable",
-		"1 if the zone's coordinator answered every read, else 0", []string{"zone"}, nil)
+		"1 if the zone's coordinator answered the transport, position, volume and mute reads, else 0", []string{"zone"}, nil)
 	transportStateDesc = prometheus.NewDesc("gohome_sonos_transport_state",
 		"1 for the zone's current transport state, 0 for the others", []string{"zone", "state"}, nil)
 	volumeDesc = prometheus.NewDesc("gohome_sonos_volume",

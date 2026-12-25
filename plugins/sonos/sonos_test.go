@@ -13,8 +13,9 @@ import (
 	dto "github.com/prometheus/client_model/go"
 )
 
-// readResponses maps every SOAP action the plugin may send to a response recorded from
-// the house's Arc (device IDs replaced). Any other action fails the test.
+// readResponses maps every SOAP action the plugin may send to a response. The topology, transport, position, volume and
+// mute responses have the shape a real home-theatre player sends. The rest are minimal stand-ins with only the values the
+// plugin reads, and one GetEQ response answers for every EQ type. Any other action fails the test.
 var readResponses = map[string]string{
 	"DeviceProperties#GetZoneInfo":               "DeviceProperties_GetZoneInfo.xml",
 	"AVTransport#GetTransportSettings":           "AVTransport_GetTransportSettings.xml",
@@ -34,28 +35,28 @@ var readResponses = map[string]string{
 	"RenderingControl#GetMute":                   "get_mute.xml",
 }
 
-type fakeArc struct {
+type fakePlayer struct {
 	*httptest.Server
 	responses    map[string]string
 	down         bool
 	failedAction string
 }
 
-func newFakeArc(t *testing.T) *fakeArc {
-	arc := &fakeArc{responses: make(map[string]string)}
+func newFakePlayer(t *testing.T) *fakePlayer {
+	player := &fakePlayer{responses: make(map[string]string)}
 	for action, file := range readResponses {
-		arc.responses[action] = file
+		player.responses[action] = file
 	}
-	arc.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	player.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		action := strings.TrimPrefix(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "urn:schemas-upnp-org:service:")
 		action = strings.Replace(action, ":1#", "#", 1)
-		file, ok := arc.responses[action]
+		file, ok := player.responses[action]
 		if !ok {
 			t.Errorf("plugin sent %q, which is not a read", action)
 			http.Error(w, "", http.StatusInternalServerError)
 			return
 		}
-		if arc.down || action == arc.failedAction {
+		if player.down || action == player.failedAction {
 			http.Error(w, "", http.StatusServiceUnavailable)
 			return
 		}
@@ -63,23 +64,23 @@ func newFakeArc(t *testing.T) *fakeArc {
 		if err != nil {
 			t.Fatal(err)
 		}
-		host := strings.TrimPrefix(arc.URL, "http://")
+		host := strings.TrimPrefix(player.URL, "http://")
 		w.Write([]byte(strings.ReplaceAll(string(body), "192.0.2.10:1400", host)))
 	}))
-	t.Cleanup(arc.Close)
-	return arc
+	t.Cleanup(player.Close)
+	return player
 }
 
-func newTestService(t *testing.T, arc *fakeArc) *service {
-	client, err := NewClient(Config{BaseURL: arc.URL})
+func newTestService(t *testing.T, player *fakePlayer) *service {
+	client, err := NewClient(Config{BaseURL: player.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &service{client: client}
 }
 
-func TestGetZonesFromRecordedArc(t *testing.T) {
-	response, err := newTestService(t, newFakeArc(t)).GetZones(context.Background(), &sonosv1.GetZonesRequest{})
+func TestGetZones(t *testing.T) {
+	response, err := newTestService(t, newFakePlayer(t)).GetZones(context.Background(), &sonosv1.GetZonesRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,8 +105,8 @@ func TestGetZonesFromRecordedArc(t *testing.T) {
 	}
 }
 
-func TestGetPlaybackFromRecordedArc(t *testing.T) {
-	response, err := newTestService(t, newFakeArc(t)).GetPlayback(context.Background(), &sonosv1.GetPlaybackRequest{})
+func TestGetPlayback(t *testing.T) {
+	response, err := newTestService(t, newFakePlayer(t)).GetPlayback(context.Background(), &sonosv1.GetPlaybackRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,12 +116,11 @@ func TestGetPlaybackFromRecordedArc(t *testing.T) {
 	}
 }
 
-// The playing response is constructed from Sonos's DIDL-Lite format: the Arc was not
-// made to play anything to record one.
+// The playing response is constructed from Sonos's DIDL-Lite format, not recorded.
 func TestGetPlaybackReadsTrack(t *testing.T) {
-	arc := newFakeArc(t)
-	arc.responses["AVTransport#GetPositionInfo"] = "get_position_info_playing.xml"
-	response, err := newTestService(t, arc).GetPlayback(context.Background(), &sonosv1.GetPlaybackRequest{})
+	player := newFakePlayer(t)
+	player.responses["AVTransport#GetPositionInfo"] = "get_position_info_playing.xml"
+	response, err := newTestService(t, player).GetPlayback(context.Background(), &sonosv1.GetPlaybackRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,9 +131,9 @@ func TestGetPlaybackReadsTrack(t *testing.T) {
 	}
 }
 
-func TestMetricsAbsentWhenArcUnreachable(t *testing.T) {
-	arc := newFakeArc(t)
-	client, err := NewClient(Config{BaseURL: arc.URL})
+func TestMetricsAbsentWhenPlayerUnreachable(t *testing.T) {
+	player := newFakePlayer(t)
+	client, err := NewClient(Config{BaseURL: player.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestMetricsAbsentWhenArcUnreachable(t *testing.T) {
 	}
 	lastSuccess := metrics["gohome_sonos_last_success_timestamp_seconds"]
 
-	arc.down = true
+	player.down = true
 	metrics = gather(t, registry)
 	if len(metrics) != 2 || metrics["gohome_sonos_scrape_success"] != 0 ||
 		metrics["gohome_sonos_last_success_timestamp_seconds"] != lastSuccess {
@@ -182,13 +182,13 @@ func seriesName(name string, m *dto.Metric) string {
 }
 
 func TestDiagnosticsRetainOnlySuccessfulReads(t *testing.T) {
-	arc := newFakeArc(t)
-	service := newTestService(t, arc)
+	player := newFakePlayer(t)
+	service := newTestService(t, player)
 	first, err := service.GetDiagnostics(context.Background(), &sonosv1.GetDiagnosticsRequest{})
 	if err != nil || first.Zones[0].GetBass() != 2 {
 		t.Fatalf("first read: %v, %v", first, err)
 	}
-	arc.failedAction = "RenderingControl#GetBass"
+	player.failedAction = "RenderingControl#GetBass"
 	next, err := service.GetDiagnostics(context.Background(), &sonosv1.GetDiagnosticsRequest{})
 	if err != nil {
 		t.Fatal(err)
