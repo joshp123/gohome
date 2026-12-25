@@ -18,9 +18,11 @@ export GOHOME_HTTP_BASE="http://${GOHOME_HOST}:8080"
 export GOHOME_GRPC_ADDR="${GOHOME_HOST}:9000"
 ```
 
-The shutter, camera, speaker and light plugins (`shelly`, `hikvision`, `sonos`,
-`casambi`) can run in a second gohome node. Call them at that node's address,
-port 9000 (`GOHOME_GRPC_ADDR="<node>:9000"`).
+A deployment can have several gohome nodes. List them all and `gohome-cli` finds the one that runs a plugin:
+
+```sh
+export GOHOME_GRPC_ADDRS="${GOHOME_HOST}:9000,<other node>:9000"
+```
 
 Use the CLI on PATH (preferred, installed by the nix-openclaw plugin):
 
@@ -46,25 +48,25 @@ nix build .#packages.x86_64-linux.default
 1) List plugins:
 
 ```sh
-GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli plugins list
+gohome-cli plugins list
 ```
 
 2) Describe a plugin:
 
 ```sh
-GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli plugins describe tado
+gohome-cli plugins describe tado
 ```
 
 3) List methods for a service:
 
 ```sh
-GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli methods gohome.plugins.tado.v1.TadoService
+gohome-cli methods gohome.plugins.tado.v1.TadoService
 ```
 
 4) Call a safe RPC (read-only):
 
 ```sh
-jq -n '{}' | GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli call \
+jq -n '{}' | gohome-cli call \
   gohome.plugins.tado.v1.TadoService/ListZones
 ```
 
@@ -75,10 +77,6 @@ Roborock:
 ```sh
 gohome-cli roborock status
 gohome-cli roborock rooms
-gohome-cli roborock clean kitchen
-gohome-cli roborock mop kitchen
-gohome-cli roborock vacuum kitchen
-gohome-cli roborock smart kitchen
 gohome-cli roborock map --labels names
 ```
 
@@ -103,27 +101,19 @@ Tado:
 
 ```sh
 gohome-cli tado zones
-gohome-cli tado set <zone> 20
 ```
 
 Weheat (read-only):
 
 ```sh
-GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli methods \
-  gohome.plugins.weheat.v1.WeheatService
-
-jq -n '{state: 3}' | GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli call \
-  gohome.plugins.weheat.v1.WeheatService/ListHeatPumps
-
-jq -n '{heat_pump_id: "<id>"}' | GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli call \
-  gohome.plugins.weheat.v1.WeheatService/GetLatestLog
+gohome-cli weheat status
+gohome-cli weheat energy
 ```
 
 Sonos (read-only: what's playing and at what volume; it cannot play, pause or change volume):
 
 ```sh
-GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli call \
-  gohome.plugins.sonos.v1.SonosService/GetPlayback --data '{}'
+gohome-cli sonos status
 ```
 
 ## Metrics validation
@@ -131,7 +121,7 @@ GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli call \
 Confirm the Tado scraper is healthy and metrics are present:
 
 ```sh
-curl -s "${GOHOME_HTTP_BASE}/gohome/metrics" | rg -n "gohome_tado_"
+curl -s "${GOHOME_HTTP_BASE}/metrics/tado" | rg -n "gohome_tado_"
 ```
 
 Expect:
@@ -141,7 +131,7 @@ Expect:
 Confirm Weheat metrics:
 
 ```sh
-curl -s "${GOHOME_HTTP_BASE}/gohome/metrics" | rg -n "gohome_weheat_"
+curl -s "${GOHOME_HTTP_BASE}/metrics/weheat" | rg -n "gohome_weheat_"
 ```
 
 Expect:
@@ -153,21 +143,29 @@ Expect:
 Grafana is proxied under:
 
 ```
-${GOHOME_HTTP_BASE}/grafana/
+http://${GOHOME_HOST}/grafana/
 ```
 
 Use MagicDNS (`gohome`) or set `GOHOME_HOST` to the tailnet FQDN if needed.
 
-## Stateful / destructive actions (require explicit approval)
+## Changing devices (requires explicit approval)
 
-Only call write RPCs after user approval. Example:
+`gohome-act` changes devices, within the limits of a policy file and with an audit log. Run it only after the user
+approves the action. Flags go before the command.
 
 ```sh
-jq -n --arg zone_id "1" --argjson temp 20.0 \
-  '{zone_id: $zone_id, temperature_celsius: $temp}' | \
-  GOHOME_GRPC_ADDR="$GOHOME_GRPC_ADDR" go run ./cmd/gohome-cli call \
-  gohome.plugins.tado.v1.TadoService/SetTemperature
+gohome-act --dry-run tado set <zone> <temperature>
+gohome-act --reason "<why>" tado set <zone> <temperature>
+gohome-act daikin temp <unit> <heating|cooling|auto> <temperature>
+gohome-act daikin power <unit> <on|off>
+gohome-act roborock clean <room|--all>
+gohome-act roborock dock
+gohome-act roborock locate
 ```
+
+It reads `/etc/gohome/actuation-policy.pbtxt` (or `--policy`, or `GOHOME_ACTUATION_POLICY`) and refuses everything
+without one. `gohome-cli call` can reach the same RPCs with no policy and no log: use it to read, not as a way round a
+refusal.
 
 ## Troubleshooting
 

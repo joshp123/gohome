@@ -22,7 +22,7 @@ let
     else "15s";
 
   # Drop high-cardinality per-characteristic read timestamps from Apple Home (530+ unused series);
-  # accessory reachability and current values already carry freshness.
+  # a gap in the current values already shows that a reading is old.
   relabelConfigsFor = source:
     if source == "applehome" then [
       {

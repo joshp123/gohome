@@ -44,7 +44,7 @@ home.
   the last read failed.
 
 ## State
-Metrics (Prometheus, `/metrics/applehome` on the node; the hub records them).
+Metrics (Prometheus, `/metrics/applehome` on the node; the hub records them, except where noted).
 Accessory metrics carry `accessory_id`, `accessory` (the Apple Home name), `room`
 (the Apple Home room), `sensor` (manufacturer and model, for example "IKEA of
 Sweden ALPSTUGA air quality monitor"; the Apple Home name when HomeKit gives
@@ -67,11 +67,12 @@ neither) and `home` labels.
   and air quality (`service_type="Air Quality Sensor", characteristic="Carbon
   dioxide Level"` in ppm or `"PM2.5 Density"` in micrograms/m^3).
 - `gohome_applehome_characteristic_last_read_timestamp_seconds`, same labels: when
-  each readable characteristic last came from the accessory (0 if never). Use
-  `time() - ...` to see how long a sensor has been silent.
+  each readable characteristic last came from the accessory (0 if never). The hub
+  does not store this series. To see how long a sensor has been silent, use
+  `read_at` from `ListAccessories`, or read `/metrics/applehome` on the node.
 
 Every value metric above carries current values only, so it has a gap while a
-sensor is unreachable or failing.
+sensor's reads fail.
 
 ## Errors
 - `PERMISSION_DENIED`: macOS denied the app access to Apple Home. Allow it in
@@ -79,8 +80,9 @@ sensor is unreachable or failing.
 - `UNAVAILABLE`: the app is waiting for Home access or its first read.
 - Registry status ERROR with "HomeKit returned no homes": the Mac is not signed in
   to an Apple account with a home, or the build lacks the HomeKit entitlement.
-- An unreachable accessory shows `reachable: false`, per-characteristic
-  `read_error` and no values; the plugin stays HEALTHY while other accessories read.
+- An accessory whose reads fail shows a per-characteristic `read_error` and no
+  values, whatever `reachable` says; the plugin stays HEALTHY while other
+  accessories read.
 
 ## Required Config
 None in `config.pbtxt`. The node app takes launch arguments: `-listenHost`
@@ -88,28 +90,8 @@ None in `config.pbtxt`. The node app takes launch arguments: `-listenHost`
 (default 9000) and `-httpPort` (default 8080). Build, signing and running are in
 `nodes/applehome/README.md`.
 
-## API coverage
+## What is left out
 
-Written by AI on 2026.11.08 by model gpt-6-astra.
-
-| What HomeKit gives | Exported before | Exported now | Left out and why |
-| --- | --- | --- | --- |
-| Every readable numeric/boolean characteristic | Generic metric and typed RPC value | Same, no missing value type found | — |
-| Strings and binary characteristic values | Typed RPC string/data values | Same | Not metric labels: identity, protocol/configuration payloads and unbounded text |
-| Services, units, names, rooms, identity, reachability | ListAccessories | Same | Identity is metadata, not a measurement |
-| Read timestamps and errors | RPC plus last-read metrics | Same | — |
-| Temperature, humidity, thermostat modes/target | Dedicated metrics and GetClimate | Same | — |
-| ADK/OpenThread versions | String values in ListAccessories | Same | Software identity, not sensor history |
-| Wi-Fi configuration control, Thread control, ping and transition control | Binary values in ListAccessories | Same | Protocol/control payloads, not timestamped sensor history; no writes to request anything |
-| Historical sensor readings | No history API in this reader | Same | No historical readings found in the observed characteristics; no synthetic backfill |
-
-Audit uses `ListAccessories` and `/metrics/applehome` from the running signed node,
-without starting another HomeKit reader. The generic exporter already covers
-numeric battery, faults, light, shutter and air-quality characteristics; adding
-another metric per characteristic would duplicate that data. Empty binary values
-remain empty; they do not mean zero measurements. The Wi-Fi configuration control
-payload is available through the RPC and must not be logged as public evidence.
-
-Type references: [Apple HomeKit ADK characteristic definitions](https://github.com/apple/HomeKitADK/blob/master/HAP/HAPCharacteristicTypes.c)
-and [aiohomekit characteristic definitions](https://github.com/Jc2k/aiohomekit/blob/main/aiohomekit/model/characteristics/characteristic_types.py).
-HomeKit's API does not give this node the Home app's activity-history database.
+HomeKit gives this node no history, so there is nothing to backfill. String and
+binary values are in `ListAccessories` but not in the metrics. The Wi-Fi
+configuration control value is one of them: never log or publish it.

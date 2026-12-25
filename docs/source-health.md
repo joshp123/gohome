@@ -24,7 +24,7 @@ across HTTP endpoints.
 VictoriaMetrics scrapes `/metrics/core` and `/metrics/<plugin_id>` independently.
 One timed-out source therefore cannot discard another source's scrape. The
 aggregate `/metrics` endpoint remains available for manual inspection and still
-waits for all sources. There is no background polling loop.
+waits for all sources.
 
 Growatt resolves the requested plant through `device/list` and reads its single
 MIN inverter. Multiple inverters and unsupported device types return an explicit
@@ -35,18 +35,24 @@ source timestamp remain available. This covers overnight inverter inactivity.
 OAuth refresh is scheduled before the token's final minute, preventing the
 30-second unavailable-token interval seen before each Tado refresh.
 
-The host checks registry source health every 15 minutes. After six hours without
-a successful read, `gohome-source-alert` posts the affected sources, outage times,
-health messages and journal command to a chat webhook. Notifications are limited to
-one per 24 hours. Last observed successful reads survive restarts in
-`/var/lib/gohome-source-alert`; a source with no recorded success gets six hours
-from its first observation. Old Growatt
-device data does not trigger an alert while API reads succeed.
+`scripts/source-alert.sh`, run on a timer that the host sets, sends to a chat webhook:
 
-The service loads the alert webhook URL through a systemd credential.
-`bash scripts/source-alert.sh --dry-run` reads the registry and reports the
-decision without sending or changing state. Run it on the host to use the
-persisted observation times, or set `GOHOME_ALERT_STATE` for a separate replay.
+- one alert when a plugin, or a single device, has had no good read for six hours;
+- one when a node's registry has not answered for 15 minutes;
+- one when each of them recovers.
+
+What it last saw survives restarts in `/var/lib/gohome-source-alert`; a source with no recorded success gets six hours
+from its first observation. Old Growatt device data does not trigger an alert while API reads succeed. The service
+loads the webhook URL through a systemd credential.
+
+To see its decisions without sending or changing anything:
+
+```sh
+GOHOME_GRPC_ADDR=<host>:9000 GOHOME_VM_URL=http://<host>/vm bash scripts/source-alert.sh --dry-run
+```
+
+Run it on the host to use the saved observations, with the host's `GOHOME_REMOTE_REGISTRIES` and
+`GOHOME_ALERT_IGNORED_DEVICES` for the same result.
 
 Read-only live failure/recovery probe (provide a sensor URL and an unreachable URL):
 
