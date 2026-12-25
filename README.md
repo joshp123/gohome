@@ -23,13 +23,17 @@ When `services.gohome.monitoring.enable` is `true` (the default), the NixOS modu
 
 ### Declarative dashboards (Grafana)
 
-The NixOS module runs Grafana (`127.0.0.1:3000`, mounted at `/grafana/`, with `grafana-image-renderer`) behind nginx and Tailscale HTTPS, and provisions VictoriaMetrics as the default Prometheus datasource.
+The NixOS module runs Grafana (`127.0.0.1:3000`, mounted at `/grafana/`, with `grafana-image-renderer`) behind nginx and Tailscale HTTPS, and provisions VictoriaMetrics as the default Prometheus datasource. nginx also serves gohome's own HTTP routes under `/gohome/`, which is how a dashboard loads a camera picture or vacuum map.
 
 GoHome ships no dashboards of its own (see [docs/adr/2026-11-12-dashboards-are-not-part-of-gohome.md](docs/adr/2026-11-12-dashboards-are-not-part-of-gohome.md)). Because a dashboard describes one specific house, each deployment declares its own dashboards in NixOS through `services.grafana.provision.dashboards` against the published metrics and plugin HTTP routes.
 
 ### Multi-node collection
 
-One deployment can span multiple hosts. Secondary nodes (for example, a host on the home LAN for local-only devices, or a Mac running the Apple Home node) run with `services.gohome.monitoring.enable = false`. The hub scrapes them through `services.gohome.remotePlugins` using the same `instance`, `job`, and `source` labels, keeping metrics and dashboards consistent across hosts.
+One deployment can span multiple hosts. A second NixOS host, for example one on the home LAN for local-only devices, sets `services.gohome.monitoring.enable = false`. The Apple Home node is a Mac app, set up as [nodes/applehome/README.md](nodes/applehome/README.md) describes. The hub scrapes both through `services.gohome.remotePlugins` using the same `instance`, `job`, and `source` labels, keeping metrics and dashboards consistent across hosts.
+
+### Access
+
+gRPC, HTTP, Grafana and VictoriaMetrics have no login. Anyone who can reach the gRPC port can control devices, and anyone who can reach nginx can delete stored history through `/vm/`. `gohome-act`'s policy binds only calls made through `gohome-act`. Keep these ports on a private network such as a tailnet. With monitoring enabled, the module's firewall trusts only `tailscale0`; a node with monitoring off must set its own firewall.
 
 ### OAuth token rotation
 
@@ -54,6 +58,8 @@ Cloud integrations with rotating OAuth refresh tokens (`tado`, `daikin`, and `we
 | `casambi` | Read-only | Local gRPC bridge | Lights, scenes, switches, and switch presses |
 | `brother` | Read-only | Local HTTP CSV | Printer toner, drum, page counts, paper jams, and recent errors |
 | `unifi` | Read-only | Local HTTPS, Viewer login | LAN, Wi-Fi, WAN, device and per-client telemetry |
+| `lgtv` | Read-only | Local SSH (rooted webOS) | Power state, foreground app, video signal, picture settings, OLED panel health, audio and HDMI inputs |
+| `internet` | Read-only | ICMP, DNS and HTTPS probes | Gateway and internet reachability, latency, jitter and outages |
 
 ### Standalone nodes (`nodes/`)
 
@@ -67,7 +73,7 @@ Most plugins are read-only telemetry collectors. Where you want to inspect live 
 
 ### `gohome-cli` (read-only)
 
-`gohome-cli` queries one or more GoHome nodes (`--addrs host1:9000,host2:9000`, `GOHOME_GRPC_ADDRS`, or `GOHOME_GRPC_ADDR`) and formats output as plain text or `--json`. All device subcommands are read-only.
+`gohome-cli` queries one or more GoHome nodes (`--addrs host1:9000,host2:9000`, `GOHOME_GRPC_ADDRS`, or `GOHOME_GRPC_ADDR`) and formats output as plain text or `--json`. All device subcommands are read-only. `gohome-cli call` is not: it calls any RPC, including ones that change devices, and no policy or audit log applies.
 
 ```bash
 # Discover plugins, health, and embedded AGENTS.md across nodes
@@ -176,7 +182,7 @@ go run -tags gohome_plugin_p1_homewizard,gohome_plugin_airgradient \
   ./cmd/gohome -config /path/to/config.pbtxt
 ```
 
-To add a plugin: define its protobuf contract under `proto/plugins/<name>.proto`, implement `core.Plugin`, Prometheus collectors, and `AGENTS.md` under `plugins/<name>/`, register its build tag in `internal/plugins/<name>.go`, and wire its typed config into `proto/config/v1/config.proto` and `nix/module.nix`.
+To add a plugin: define its protobuf contract under `proto/plugins/<name>.proto`, implement `core.Plugin`, Prometheus collectors, and `AGENTS.md` under `plugins/<name>/`, register its build tag in `internal/plugins/<name>.go` and `.golangci.yml`, list the proto in `tools/generate.sh`, and wire its typed config into `proto/config/v1/config.proto` and `nix/module.nix`. A row in `cmd/gohome-cli/device_commands.go` gives it a command.
 
 ## Documentation
 
@@ -185,7 +191,7 @@ To add a plugin: define its protobuf contract under `proto/plugins/<name>.proto`
 - [docs/actuation-policy.example.pbtxt](docs/actuation-policy.example.pbtxt): example deny-by-default write policy for `gohome-act`
 - [docs/ops/oauth.md](docs/ops/oauth.md): OAuth token rotation and CLI sign-in
 - [nodes/applehome/README.md](nodes/applehome/README.md): macOS Apple Home node build, signing, and deployment
-- [PHILOSOPHY.md](PHILOSOPHY.md) and [docs/rfc/INDEX.md](docs/rfc/INDEX.md): original design notes and RFCs
+- [PHILOSOPHY.md](PHILOSOPHY.md): original design notes
 
 ## Acknowledgements
 

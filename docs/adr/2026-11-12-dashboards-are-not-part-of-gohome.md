@@ -31,5 +31,3 @@ list (field 6, reserved), `core.dashboard_dir` (field 3, reserved), the `home` p
 - What dashboards rely on is the metrics (names, labels, units) and the plugins' HTTP
   routes, such as camera pictures and vacuum maps. Changing either breaks dashboards
   that live outside this repo.
-- Supersedes the dashboard parts of the core plugin contract and metrics RFCs of
-  2025-12-31.

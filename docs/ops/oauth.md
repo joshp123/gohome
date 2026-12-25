@@ -30,6 +30,11 @@ copy once it is saved. `--state-path` and `--skip-blob` keep a trial sign-in awa
 
 The bootstrap file that seeds it has the same keys; only `client_id` is required.
 
+At start, gohome takes the refresh token from the state file, then from the blob store, then from the bootstrap
+file. It stops at the first one that parses, even if the provider has revoked that token, so a new token in the
+bootstrap file is ignored: sign in again instead. If a plugin's scope changes, it reports ERROR until you sign in
+again.
+
 ## When it breaks
 
 A revoked refresh token can sit behind an access token that still works, so a source can look healthy

@@ -20,9 +20,6 @@ Nix‑native home automation. Replace Home Assistant with a deterministic Go sys
 - No UI beyond Grafana
 - Secrets via agenix only
 
-## In-flight (living log)
-
-
 ## Data repairs
 
 - Readings deleted from VictoriaMetrics cannot be restored. Save the removed readings first, in a private backup outside this repo.
@@ -53,21 +50,18 @@ Follow Ben Vinegar's [How coding agents read your code](https://modem.dev/blog/h
 ## Commit Policy
 
 - One logical change per commit
-- Format: `🤖 codex: short description (issue-id)`
+- Format: `🤖 <agent>: short description`
 - No `git add .` / `git add -A`
-- Run full test suite before committing (if none, state “not run”)
 - Push directly to `main`
 
-## RFC / ADR Policy
+## Decisions
 
-- RFCs in `docs/rfc/` using `RFC_TEMPLATE.md`
-- ADRs in `docs/adr/` (short, dated)
-- Update only when decisions change
+Record a lasting decision as a short, dated ADR in `docs/adr/`.
 
 ## Docs to Read First
 
-- `PHILOSOPHY.md`
-- `docs/rfc/INDEX.md`
+- `README.md`
+- `plugins/<name>/AGENTS.md` for the plugin you are changing
 
 ## Dev Tooling
 
